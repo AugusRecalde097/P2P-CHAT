@@ -3,11 +3,12 @@ package ui
 import (
 	"strings"
 	"testing"
+	"fmt"
 )
 
 func TestRenderNetworkWithoutPeers(t *testing.T) {
 	got := RenderNetwork("Tú", nil)
-
+	fmt.Println(got)
 	if !strings.Contains(got, "Tú") {
 		t.Fatalf("expected local nick in output, got %q", got)
 	}
@@ -24,9 +25,9 @@ func TestRenderNetworkShowsOverflowForManyPeers(t *testing.T) {
 		{Nick: "Daniel", Connected: true},
 		{Nick: "Eva", Connected: true},
 	}
-
+	fmt.Println(peers)
 	got := RenderNetwork("Tú", peers)
-
+	fmt.Println(got)
 	if !strings.Contains(got, "+1 más") {
 		t.Fatalf("expected overflow hint in output, got %q", got)
 	}

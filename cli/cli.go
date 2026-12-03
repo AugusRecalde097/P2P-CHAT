@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	"p2p-chat/node"
 	"p2p-chat/protocol"
@@ -26,27 +28,75 @@ var (
 
 type CLI struct {
 	node *node.Node
+	mu   sync.Mutex
 }
 
 func NewCLI(n *node.Node) *CLI {
 	return &CLI{node: n}
-}                                  
+}
+
+func (c *CLI) printPromptLocked() {
+	peers := len(c.node.ListPeers())
+	status := colorGreen("●")
+	if peers == 0 {
+		status = colorRed("●")
+	}
+	fmt.Printf("[%s %d peers] > ", status, peers)
+}
+
+func (c *CLI) printIncoming(line string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	fmt.Print("\r\033[2K")
+	fmt.Println(line)
+	c.printPromptLocked()
+}
+
+func padRightRunes(s string, width int) string {
+	n := utf8.RuneCountInString(s)
+	if n >= width {
+		return s
+	}
+	return s + strings.Repeat(" ", width-n)
+}
+
+func printWelcomeBanner() {
+	const pad = 2
+	title := "P2P CHAT V1.0.0"
+	art := []string{
+		"█████▄ ████▄ █████▄   ▄█████ ██  ██ ▄████▄ ██████",
+		"██▄▄█▀  ▄██▀ ██▄▄█▀   ██     ██████ ██▄▄██   ██",
+		"██     ███▄▄ ██       ▀█████ ██  ██ ██  ██   ██",
+	}
+
+	inner := 0
+	for _, line := range art {
+		if n := utf8.RuneCountInString(line); n > inner {
+			inner = n
+		}
+	}
+	inner += pad * 2
+
+	indent := "        "
+	top := "╔" + strings.Repeat("═", inner) + "╗"
+	empty := "║" + strings.Repeat(" ", inner) + "║"
+	bot := "╚" + strings.Repeat("═", inner) + "╝"
+
+	fmt.Println()
+	fmt.Println(colorCyan(indent + title))
+	fmt.Println(colorCyan(indent + top))
+	fmt.Println(colorCyan(indent + empty))
+	for _, line := range art {
+		content := padRightRunes(strings.Repeat(" ", pad)+line, inner)
+		fmt.Println(colorCyan(indent + "║" + content + "║"))
+	}
+	fmt.Println(colorCyan(indent + empty))
+	fmt.Println(colorCyan(indent + bot))
+	fmt.Println()
+}
 
 func (c *CLI) showWelcome() {
-	fmt.Print(colorCyan(`
-	P2P CHAT V1.0.0
-	╔════════════════════════════════════════════════════════════════════════════════════════════════╗
-	|  ███████████   ████████  ███████████       █████████  █████   █████   █████████   ███████████	 |
-	| ░░███░░░░░███ ███░░░░███░░███░░░░░███     ███░░░░░███░░███   ░░███   ███░░░░░███ ░█░░░███░░░█	 |
-	|  ░███    ░███░░░    ░███ ░███    ░███    ███     ░░░  ░███    ░███  ░███    ░███ ░   ░███  ░ 	 |
-	|  ░██████████    ███████  ░██████████    ░███          ░███████████  ░███████████     ░███    	 |
-	|  ░███░░░░░░    ███░░░░   ░███░░░░░░     ░███          ░███░░░░░███  ░███░░░░░███     ░███    	 |
-	|  ░███         ███      █ ░███           ░░███     ███ ░███    ░███  ░███    ░███     ░███    	 |
-	|  █████       ░██████████ █████           ░░█████████  █████   █████ █████   █████    █████   	 |
-	| ░░░░░        ░░░░░░░░░░ ░░░░░             ░░░░░░░░░  ░░░░░   ░░░░░ ░░░░░   ░░░░░    ░░░░       |
-	╚════════════════════════════════════════════════════════════════════════════════════════════════╝
-	`))
-	fmt.Printf("\n")
+	printWelcomeBanner()
 	fmt.Printf("%s Tu ID: %s\n", colorGreen("➜"), colorYellow(c.node.ID[:8]))
 	fmt.Printf("%s Nick: %s\n", colorGreen("➜"), colorYellow(c.node.Nick))
 	fmt.Println(colorGray("───────────────────────────────────────"))
@@ -67,14 +117,9 @@ func (c *CLI) Start() {
 	reader := bufio.NewReader(os.Stdin)
 
 	for {
-		peers := len(c.node.ListPeers())
-		status := colorGreen("●")
-		if peers == 0 {
-			status = colorRed("●")
-		}
-
-		// fmt.Print(colorCyan(fmt.Sprintf("[%s %d peers] > ", status, peers)))
-		fmt.Printf("[%s %d peers] > ", status, peers)
+		c.mu.Lock()
+		c.printPromptLocked()
+		c.mu.Unlock()
 
 		input, _ := reader.ReadString('\n')
 		input = strings.TrimSpace(input)
@@ -249,32 +294,28 @@ func (c *CLI) ListenEvents() {
 			formattedTime := time.Unix(msg.Timestamp, 0).Format("15:04:05")
 
 			if msg.ToID != nil {
-				fmt.Printf("\n%s %s %s%s %s\n",
+				c.printIncoming(fmt.Sprintf("%s %s %s%s %s",
 					colorMagenta("[DM]"),
 					colorYellow(formattedTime),
 					colorCyan(msg.FromNick),
 					encrypted,
 					colorGray(payload.Message),
-				)
+				))
 			} else {
-				fmt.Printf("\n%s %s %s%s %s\n",
+				c.printIncoming(fmt.Sprintf("%s %s %s%s %s",
 					colorGreen("[CHAT]"),
 					colorYellow(formattedTime),
 					colorCyan(msg.FromNick),
 					encrypted,
 					colorGray(payload.Message),
-				)
+				))
 			}
-			fmt.Print(colorCyan(fmt.Sprintf("[● %d peers] > ", len(c.node.ListPeers()))))
 
 		case "ack":
-			//msgID := ev.Data.(string)
-			fmt.Printf("\n%s Mensaje entregado \n", colorGreen("✓"))
-			fmt.Print(colorCyan(fmt.Sprintf("[● %d peers] > ", len(c.node.ListPeers()))))
+			c.printIncoming(fmt.Sprintf("%s Mensaje entregado", colorGreen("✓")))
 
 		case "system":
-			fmt.Printf("\n%s %s\n", colorYellow("[SYSTEM]"), colorGray(ev.Data))
-			fmt.Print(colorCyan(fmt.Sprintf("[● %d peers] > ", len(c.node.ListPeers()))))
+			c.printIncoming(fmt.Sprintf("%s %s", colorYellow("[SYSTEM]"), colorGray(ev.Data)))
 		}
 	}
 }
