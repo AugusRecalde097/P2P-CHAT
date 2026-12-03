@@ -1,6 +1,6 @@
 # P2P-chat
 
-Chat CLI P2P en Go con cifrado por enlace, handshakes firmados y un modelo de enrutamiento básico para experimentos de red distribuida.
+Chat P2P en Go con TUI interactiva, cifrado por enlace, handshakes firmados y un modelo de enrutamiento básico para experimentos de red distribuida.
 
 ## Estado actual del sistema
 
@@ -11,7 +11,8 @@ El proyecto ya funciona como un prototipo funcional de red P2P con:
 - Handshakes firmados para validar la identidad del peer antes de aceptar la sesión.
 - Derivación de una clave compartida por enlace para cifrar mensajes directos con AES-256-GCM.
 - Enrutamiento básico de mensajes, propagación limitada de peers conocidos y ACKs para confirmación de entrega.
-- CLI interactiva con comandos para conectar, listar peers, enviar mensajes directos o globales, cambiar nick y consultar historial.
+- TUI interactiva con conversación e información de peers en una sola pantalla.
+- CLI opcional con comandos para conectar, listar peers, enviar mensajes directos o globales y cambiar nick.
 
 ## Qué está implementado hoy
 
@@ -27,8 +28,8 @@ El proyecto ya funciona como un prototipo funcional de red P2P con:
 - Se usan claves ECDH P-256 para derivar una clave compartida por enlace.
 - Se usan firmas ed25519 sobre el payload del handshake para reducir spoofing y poisoning simples.
 - Los mensajes directos pueden cifrarse con AES-256-GCM cuando existe una clave compartida con el peer remoto.
-- La identidad del nodo (ID y claves privadas) se persiste en `identity.json` y se reutiliza entre reinicios.
-- La ruta de identidad puede cambiarse con la variable de entorno `P2P_CHAT_IDENTITY_FILE`.
+- La identidad del nodo (ID y claves privadas) se persiste y se reutiliza entre reinicios.
+- En producción, la ruta de identidad puede cambiarse con `P2P_CHAT_IDENTITY_FILE`. En desarrollo, esa variable se ignora y se usa un archivo distinto por puerto (`identity-dev-<puerto>.json`) para permitir varios nodos locales.
 
 ### Mensajería
 
@@ -37,26 +38,33 @@ El proyecto ya funciona como un prototipo funcional de red P2P con:
 - Los ACKs se envían cuando un mensaje dirigido llega a su destinatario.
 - El nodo guarda un historial local de mensajes y expone comandos para consultarlo.
 
-### CLI
+### TUI y comandos
 
-Comandos disponibles actualmente:
+La TUI se inicia por defecto. El panel muestra peers directos (`●`) e indirectos con ruta conocida (`↗`); los mensajes escritos sin prefijo se envían al chat global. En terminales anchas, usa `↑`/`↓` para seleccionar un peer y `Enter` para activar el modo DM; `Esc` vuelve al chat global. Los comandos disponibles son:
 
 - `/connect <ip:port>` — conectar a otro nodo.
 - `/peers` — listar peers directos e indirectos conocidos.
 - `/msg <shortID> <mensaje>` — enviar un mensaje directo.
 - `/broadcast <mensaje>` — enviar un mensaje a todos los peers conectados.
 - `/nick <nuevoNick>` — actualizar el nick del nodo.
-- `/history` — mostrar el historial local.
+- `/history` — volver al final del historial.
+- `/graph` — mostrar la vista ASCII de la red.
+- `/help` — mostrar la ayuda.
 - `/exit` — salir del chat.
+
+El modo predeterminado es `prod`: conserva `identity.json` (o `P2P_CHAT_IDENTITY_FILE`). Usa `--mode dev` para obtener una identidad persistente aislada por puerto; cada instancia debe escuchar en un puerto distinto. Los archivos de identidad de desarrollo se ignoran en Git.
+
+Usa `--cli` para iniciar la interfaz de comandos anterior en lugar de la TUI.
 
 ## Estructura del proyecto
 
-- `main.go`: inicializa el nodo y arranca la CLI.
+- `main.go`: inicializa el nodo y arranca la TUI o, con `--cli`, la CLI.
 - `node/`: lógica central del P2P, gestión de peers, eventos, enrutamiento, historial y retransmisión.
 - `peer/`: representa una conexión TCP y su loop de lectura/escritura.
 - `protocol/`: definiciones de mensajes JSON (`handshake`, `chat`, `ack`) y payloads.
 - `crypto/`: utilidades para ECDH, AES-GCM y firmas ed25519.
 - `cli/`: interfaz de línea de comandos.
+- `tui/`: interfaz de terminal interactiva.
 - `transport/`: directorio reservado para futuras abstracciones de transporte.
 
 ## Flujo de funcionamiento
@@ -75,13 +83,16 @@ El proyecto sigue siendo un prototipo y tiene varias limitaciones importantes:
 - El cifrado actual es hop-by-hop por enlace, no end-to-end para mensajes privados.
 - El enrutamiento es básico y depende de la propagación de peers conocidos.
 - No hay almacenamiento persistente ni recuperación de estado tras reinicio.
-- No hay tests automatizados ni cobertura de integración en el repositorio.
+- La cobertura automatizada es parcial; todavía no hay pruebas de integración que levanten varios nodos juntos.
 - La carpeta `transport/` está vacía y está preparada para una abstracción más limpia del transporte.
 
 ## Dependencias
 
 - `github.com/google/uuid`
 - `github.com/fatih/color`
+- `charm.land/bubbletea/v2`
+- `charm.land/bubbles/v2`
+- `charm.land/lipgloss/v2`
 
 Instalación:
 
@@ -91,17 +102,20 @@ go mod download
 
 ## Cómo ejecutarlo
 
-Terminal 1:
+Terminal 1 (TUI):
 
 ```bash
-go run . 5000 Alice
+go run . --mode dev 5000 Alice
 ```
 
 Terminal 2:
 
 ```bash
-go run . 5001 Bob
-/connect 127.0.0.1:5000
-/peers
-/msg <id> Hola desde Bob
+go run . --mode dev 5001 Bob
+```
+
+Dentro de la TUI, escribe `/connect 127.0.0.1:5000` para conectar. Para usar la CLI anterior:
+
+```bash
+go run . --mode dev --cli 5001 Bob
 ```

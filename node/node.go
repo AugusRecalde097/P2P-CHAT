@@ -26,7 +26,7 @@ type Event struct {
 	Data any
 }
 
-// PeerInfo describes a peer in a structured way for the CLI layer.
+// PeerInfo describes a directly connected or indirectly routed peer.
 type PeerInfo struct {
 	ID        string
 	Nick      string
@@ -208,12 +208,12 @@ func (n *Node) Connect(addr string) error {
 	return nil
 }
 
-// ListPeersConnect returns structured peer information for UI rendering.
+// ListPeersConnect returns structured information for all peers with routes.
 func (n *Node) ListPeersConnect() []PeerInfo {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
 
-	infos := make([]PeerInfo, 0, len(n.peers))
+	infos := make([]PeerInfo, 0, len(n.routes))
 	for id, p := range n.peers {
 		nick := p.Nick
 		if nick == "" {
@@ -226,8 +226,26 @@ func (n *Node) ListPeersConnect() []PeerInfo {
 			Known:     true,
 		})
 	}
+	for id := range n.routes {
+		if _, connected := n.peers[id]; connected || id == n.ID {
+			continue
+		}
+		nick := n.knownPeers[id]
+		if nick == "" {
+			nick = shortID(id)
+		}
+		infos = append(infos, PeerInfo{
+			ID:        id,
+			Nick:      nick,
+			Connected: false,
+			Known:     true,
+		})
+	}
 
 	sort.Slice(infos, func(i, j int) bool {
+		if infos[i].Nick == infos[j].Nick {
+			return infos[i].ID < infos[j].ID
+		}
 		return infos[i].Nick < infos[j].Nick
 	})
 
@@ -267,6 +285,10 @@ func (n *Node) RemovePeer(id string) {
 		}
 	}
 	n.mu.Unlock()
+
+	if ok {
+		n.Events <- Event{Type: "peers"}
+	}
 
 	// if ok {
 	// 	n.Broadcast(n.CreateHandshake(), "")
@@ -644,9 +666,8 @@ func (n *Node) CreateAck(messageID, toID string) protocol.Message {
 
 func (n *Node) updateRoutesFromHandshake(fromPeer *peer.Peer, payload protocol.HandshakePayload) {
 	n.mu.Lock()
-	defer n.mu.Unlock()
-
 	n.routes[fromPeer.ID] = fromPeer.ID
+	changed := false
 	for _, info := range payload.KnownPeers {
 		if info.NodeID == n.ID || info.NodeID == fromPeer.ID {
 			continue
@@ -660,10 +681,17 @@ func (n *Node) updateRoutesFromHandshake(fromPeer *peer.Peer, payload protocol.H
 		}
 		if _, exists := n.routes[info.NodeID]; !exists {
 			n.routes[info.NodeID] = fromPeer.ID
+			changed = true
 		}
-		if info.Nick != "" {
+		if info.Nick != "" && n.knownPeers[info.NodeID] != info.Nick {
 			n.knownPeers[info.NodeID] = info.Nick
+			changed = true
 		}
+	}
+	n.mu.Unlock()
+
+	if changed {
+		n.Events <- Event{Type: "peers"}
 	}
 }
 

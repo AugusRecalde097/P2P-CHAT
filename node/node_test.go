@@ -159,6 +159,23 @@ func TestDirectedMessageRoutesThroughIntermediateNode(t *testing.T) {
 		t.Fatalf("routing did not converge: bob peers=%v, alice routes=%v", bobPeers, aliceRoutes)
 	}
 
+	var carolPeer *PeerInfo
+	for _, info := range alice.ListPeersConnect() {
+		if info.ID == carol.ID {
+			carolPeer = &info
+			break
+		}
+	}
+	if carolPeer == nil {
+		t.Fatal("expected indirect peer Carol in the structured peer list")
+	}
+	if carolPeer.Connected {
+		t.Fatal("expected Carol to be marked as indirect, not directly connected")
+	}
+	if carolPeer.Nick != carol.Nick {
+		t.Fatalf("expected Carol's nickname %q, got %q", carol.Nick, carolPeer.Nick)
+	}
+
 	message := alice.CreateChatMessage("mensaje enrutado")
 	message.ToID = stringPtr(carol.ID)
 	alice.SendTo(carol.ID, message)
@@ -171,6 +188,35 @@ func TestDirectedMessageRoutesThroughIntermediateNode(t *testing.T) {
 		}
 		return false
 	})
+}
+
+func TestRouteUpdatesNotifyPeerListListeners(t *testing.T) {
+	n := NewNode("node-local", "Local")
+	via := &peer.Peer{ID: "node-via", Nick: "Via"}
+	n.updateRoutesFromHandshake(via, protocol.HandshakePayload{
+		KnownPeers: []protocol.PeerInfo{
+			{NodeID: "node-remote", Nick: "Remote"},
+		},
+	})
+
+	select {
+	case event := <-n.Events:
+		if event.Type != "peers" {
+			t.Fatalf("expected peers event, got %q", event.Type)
+		}
+	default:
+		t.Fatal("expected a peer-list refresh event after discovering an indirect peer")
+	}
+
+	infos := n.ListPeersConnect()
+	if len(infos) != 2 {
+		t.Fatalf("expected direct and indirect peers, got %+v", infos)
+	}
+	for _, info := range infos {
+		if info.ID == "node-remote" && info.Connected {
+			t.Fatal("expected discovered route to be marked indirect")
+		}
+	}
 }
 
 func stringPtr(value string) *string {
