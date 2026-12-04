@@ -135,9 +135,11 @@ func TestDirectedMessageRoutesThroughIntermediateNode(t *testing.T) {
 		_, bobKnowsCarol := bob.peers[carol.ID]
 		bob.mu.RUnlock()
 		alice.mu.RLock()
-		nextHop, aliceKnowsCarol := alice.routes[carol.ID]
+		nextHops := alice.routes[carol.ID]
+		_, viaBob := nextHops[bob.ID]
+		aliceKnowsCarol := len(nextHops) > 0
 		alice.mu.RUnlock()
-		if bobKnowsCarol && aliceKnowsCarol && nextHop == bob.ID {
+		if bobKnowsCarol && aliceKnowsCarol && viaBob {
 			routed = true
 			break
 		}
@@ -151,9 +153,11 @@ func TestDirectedMessageRoutesThroughIntermediateNode(t *testing.T) {
 		}
 		bob.mu.RUnlock()
 		alice.mu.RLock()
-		aliceRoutes := map[string]string{}
-		for id, via := range alice.routes {
-			aliceRoutes[id] = via
+		aliceRoutes := map[string][]string{}
+		for id, nextHops := range alice.routes {
+			for via := range nextHops {
+				aliceRoutes[id] = append(aliceRoutes[id], via)
+			}
 		}
 		alice.mu.RUnlock()
 		t.Fatalf("routing did not converge: bob peers=%v, alice routes=%v", bobPeers, aliceRoutes)
@@ -190,6 +194,111 @@ func TestDirectedMessageRoutesThroughIntermediateNode(t *testing.T) {
 	})
 }
 
+func TestIndirectPeerRouteWithdrawalPropagatesToNeighbors(t *testing.T) {
+	alice := NewNode("node-alice-withdrawal", "Alice")
+	bob := NewNode("node-bob-withdrawal", "Bob")
+	carol := NewNode("node-carol-withdrawal", "Carol")
+
+	abAlice, abBob := connectTestPeers(t, alice, bob)
+	bcBob, bcCarol := connectTestPeers(t, bob, carol)
+	defer closeTestPeers(abAlice, abBob, bcBob, bcCarol)
+
+	waitFor(t, 2*time.Second, func() bool {
+		for _, info := range alice.ListPeersConnect() {
+			if info.ID == carol.ID && !info.Connected {
+				return true
+			}
+		}
+		return false
+	})
+
+	closeTestPeers(bcBob, bcCarol)
+
+	waitFor(t, 2*time.Second, func() bool {
+		alice.mu.RLock()
+		_, hasRoute := alice.routes[carol.ID]
+		alice.mu.RUnlock()
+		return !hasRoute
+	})
+
+	for _, info := range alice.ListPeersConnect() {
+		if info.ID == carol.ID {
+			t.Fatal("expected disconnected indirect peer to be removed from the peer list")
+		}
+	}
+}
+
+func TestAlternateRouteKeepsDeliveryAvailableAfterLinkFailure(t *testing.T) {
+	alice := NewNode("node-alice-diamond", "Alice")
+	bob := NewNode("node-bob-diamond", "Bob")
+	carol := NewNode("node-carol-diamond", "Carol")
+	dave := NewNode("node-dave-diamond", "Dave")
+
+	abAlice, abBob := connectTestPeers(t, alice, bob)
+	bdBob, bdDave := connectTestPeers(t, bob, dave)
+	acAlice, acCarol := connectTestPeers(t, alice, carol)
+	cdCarol, cdDave := connectTestPeers(t, carol, dave)
+	defer closeTestPeers(abAlice, abBob, bdBob, bdDave, acAlice, acCarol, cdCarol, cdDave)
+
+	waitFor(t, 2*time.Second, func() bool {
+		return hasRouteVia(alice, dave.ID, bob.ID) && hasRouteVia(alice, dave.ID, carol.ID)
+	})
+
+	closeTestPeers(bdBob, bdDave)
+	waitFor(t, 2*time.Second, func() bool {
+		return !hasRouteVia(alice, dave.ID, bob.ID) && hasRouteVia(alice, dave.ID, carol.ID)
+	})
+
+	message := alice.CreateChatMessage("mensaje por ruta alternativa")
+	message.ToID = stringPtr(dave.ID)
+	alice.SendTo(dave.ID, message)
+
+	waitFor(t, 2*time.Second, func() bool {
+		for _, received := range dave.History() {
+			if received.ID == message.ID {
+				return true
+			}
+		}
+		return false
+	})
+	waitFor(t, 2*time.Second, func() bool {
+		alice.mu.RLock()
+		_, pending := alice.pendingMessages[message.ID]
+		alice.mu.RUnlock()
+		return !pending
+	})
+}
+
+func TestAlternateRouteIsRetainedWhenAnotherNextHopDisconnects(t *testing.T) {
+	n := NewNode("node-local-routes", "Local")
+	peerOne := NewNode("node-peer-one", "One")
+	peerTwo := NewNode("node-peer-two", "Two")
+	oneLocal, oneRemote := connectTestPeers(t, n, peerOne)
+	twoLocal, twoRemote := connectTestPeers(t, n, peerTwo)
+	defer closeTestPeers(oneLocal, oneRemote, twoLocal, twoRemote)
+
+	n.mu.Lock()
+	n.addRouteLocked("destination", peerOne.ID)
+	n.addRouteLocked("destination", peerTwo.ID)
+	n.knownPeers["destination"] = "Destination"
+	n.mu.Unlock()
+
+	n.RemovePeer(peerOne.ID)
+
+	n.mu.RLock()
+	nextHops := make(map[string]struct{}, len(n.routes["destination"]))
+	for nextHop := range n.routes["destination"] {
+		nextHops[nextHop] = struct{}{}
+	}
+	n.mu.RUnlock()
+	if len(nextHops) != 1 {
+		t.Fatalf("expected alternate route to survive, got %v", nextHops)
+	}
+	if _, ok := nextHops[peerTwo.ID]; !ok {
+		t.Fatalf("expected route via peer-two to remain, got %v", nextHops)
+	}
+}
+
 func TestRouteUpdatesNotifyPeerListListeners(t *testing.T) {
 	n := NewNode("node-local", "Local")
 	via := &peer.Peer{ID: "node-via", Nick: "Via"}
@@ -217,6 +326,33 @@ func TestRouteUpdatesNotifyPeerListListeners(t *testing.T) {
 			t.Fatal("expected discovered route to be marked indirect")
 		}
 	}
+}
+
+func TestIncompleteHandshakeSnapshotDoesNotWithdrawRoutes(t *testing.T) {
+	n := NewNode("node-local-snapshot", "Local")
+	n.KnownPeersLimit = 1
+	via := &peer.Peer{ID: "node-via", Nick: "Via"}
+	n.mu.Lock()
+	n.addRouteLocked("node-existing", via.ID)
+	n.knownPeers["node-existing"] = "Existing"
+	n.mu.Unlock()
+
+	n.updateRoutesFromHandshake(via, protocol.HandshakePayload{
+		KnownPeers: []protocol.PeerInfo{
+			{NodeID: "node-advertised", Nick: "Advertised"},
+		},
+	})
+
+	if !hasRouteVia(n, "node-existing", via.ID) {
+		t.Fatal("expected a truncated peer snapshot to preserve unlisted routes")
+	}
+}
+
+func hasRouteVia(n *Node, destination, nextHop string) bool {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	_, ok := n.routes[destination][nextHop]
+	return ok
 }
 
 func stringPtr(value string) *string {

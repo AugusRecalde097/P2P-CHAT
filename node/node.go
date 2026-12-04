@@ -93,7 +93,7 @@ type Node struct {
 
 	seenMessages    *LRUCache
 	pendingMessages map[string]bool
-	routes          map[string]string
+	routes          map[string]map[string]struct{}
 	knownPeers      map[string]string
 	history         []protocol.Message
 	Events          chan Event
@@ -110,6 +110,17 @@ func shortID(id string) string {
 		return id
 	}
 	return id[:6]
+}
+
+func (n *Node) addRouteLocked(destination, nextHop string) bool {
+	if n.routes[destination] == nil {
+		n.routes[destination] = make(map[string]struct{})
+	}
+	if _, exists := n.routes[destination][nextHop]; exists {
+		return false
+	}
+	n.routes[destination][nextHop] = struct{}{}
+	return true
 }
 
 func NewNode(id, nick string) *Node {
@@ -136,7 +147,7 @@ func newNodeWithKeys(id, nick string, privKey *ecdh.PrivateKey, signPub ed25519.
 		Events:           make(chan Event, 20),
 		seenMessages:     NewLRUCache(1024),
 		pendingMessages:  make(map[string]bool),
-		routes:           make(map[string]string),
+		routes:           make(map[string]map[string]struct{}),
 		knownPeers:       make(map[string]string),
 		history:          make([]protocol.Message, 0),
 		MaxPeers:         50,
@@ -261,7 +272,7 @@ func (n *Node) AddPeer(p *peer.Peer) {
 	}
 
 	n.peers[p.ID] = p
-	n.routes[p.ID] = p.ID
+	n.addRouteLocked(p.ID, p.ID)
 	if p.Nick != "" {
 		n.knownPeers[p.ID] = p.Nick
 	}
@@ -277,10 +288,11 @@ func (n *Node) RemovePeer(id string) {
 	p, ok := n.peers[id]
 	if ok {
 		delete(n.peers, id)
-		// delete(n.knownPeers, id)
-		for dest, via := range n.routes {
-			if via == id {
+		for dest, nextHops := range n.routes {
+			delete(nextHops, id)
+			if len(nextHops) == 0 {
 				delete(n.routes, dest)
+				delete(n.knownPeers, dest)
 			}
 		}
 	}
@@ -288,11 +300,8 @@ func (n *Node) RemovePeer(id string) {
 
 	if ok {
 		n.Events <- Event{Type: "peers"}
+		n.Broadcast(n.CreateHandshake(), "")
 	}
-
-	// if ok {
-	// 	n.Broadcast(n.CreateHandshake(), "")
-	// }
 
 	if ok && p != nil && p.Nick != "" {
 		n.Events <- Event{Type: "system", Data: p.Nick + " desconectado"}
@@ -459,7 +468,11 @@ func (n *Node) HandleMessage(p *peer.Peer, msg protocol.Message) {
 }
 
 func (n *Node) SendTo(id string, msg protocol.Message) {
-	routeID, ok := n.routeFor(id)
+	n.sendToExcluding(id, msg, "")
+}
+
+func (n *Node) sendToExcluding(id string, msg protocol.Message, excludeID string) {
+	routeID, ok := n.routeForExcluding(id, excludeID)
 	if !ok {
 		return
 	}
@@ -494,16 +507,28 @@ func (n *Node) sendMessageToPeer(p *peer.Peer, msg protocol.Message) {
 	go p.Send(msg)
 }
 
-func (n *Node) routeFor(destID string) (string, bool) {
+func (n *Node) routeForExcluding(destID, excludeID string) (string, bool) {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
 
-	if _, ok := n.peers[destID]; ok {
+	if _, ok := n.peers[destID]; ok && destID != excludeID {
 		return destID, true
 	}
 
-	nextHop, ok := n.routes[destID]
-	return nextHop, ok
+	nextHops := make([]string, 0, len(n.routes[destID]))
+	for nextHop := range n.routes[destID] {
+		if nextHop == excludeID {
+			continue
+		}
+		if _, connected := n.peers[nextHop]; connected {
+			nextHops = append(nextHops, nextHop)
+		}
+	}
+	if len(nextHops) == 0 {
+		return "", false
+	}
+	sort.Strings(nextHops)
+	return nextHops[0], true
 }
 
 func (n *Node) forwardMessage(msg protocol.Message, excludeID string) {
@@ -512,10 +537,9 @@ func (n *Node) forwardMessage(msg protocol.Message, excludeID string) {
 	}
 
 	if msg.ToID != nil {
-		destPeerID, ok := n.routeFor(*msg.ToID)
-		if ok && destPeerID != excludeID {
+		if _, ok := n.routeForExcluding(*msg.ToID, excludeID); ok {
 			msg.TTL--
-			n.SendTo(*msg.ToID, msg)
+			n.sendToExcluding(*msg.ToID, msg, excludeID)
 			return
 		}
 	}
@@ -548,7 +572,7 @@ func (n *Node) ListPeers() []string {
 		list = append(list, shortID(id)+" ("+p.Nick+")"+encrypted+" — "+status)
 	}
 
-	for id, via := range n.routes {
+	for id, nextHops := range n.routes {
 		if id == n.ID {
 			continue
 		}
@@ -558,6 +582,12 @@ func (n *Node) ListPeers() []string {
 		nick := n.knownPeers[id]
 		if nick == "" {
 			nick = "desconocido"
+		}
+		via := ""
+		for nextHop := range nextHops {
+			if via == "" || nextHop < via {
+				via = nextHop
+			}
 		}
 		list = append(list, shortID(id)+" ("+nick+") — indirect vía "+shortID(via))
 	}
@@ -597,6 +627,9 @@ func (n *Node) CreateHandshake() protocol.Message {
 	count := 0
 	for id, nick := range n.knownPeers {
 		if id == n.ID {
+			continue
+		}
+		if len(n.routes[id]) == 0 {
 			continue
 		}
 		if count >= n.KnownPeersLimit {
@@ -666,25 +699,45 @@ func (n *Node) CreateAck(messageID, toID string) protocol.Message {
 
 func (n *Node) updateRoutesFromHandshake(fromPeer *peer.Peer, payload protocol.HandshakePayload) {
 	n.mu.Lock()
-	n.routes[fromPeer.ID] = fromPeer.ID
-	changed := false
+	changed := n.addRouteLocked(fromPeer.ID, fromPeer.ID)
+	snapshotComplete := len(payload.KnownPeers) < n.KnownPeersLimit
+	advertised := make(map[string]struct{}, len(payload.KnownPeers))
 	for _, info := range payload.KnownPeers {
 		if info.NodeID == n.ID || info.NodeID == fromPeer.ID {
 			continue
 		}
+		advertised[info.NodeID] = struct{}{}
 		if _, exists := n.peers[info.NodeID]; exists {
 			continue
 		}
-		if len(n.routes) >= n.RoutesLimit {
+		if len(n.routes[info.NodeID]) == 0 && len(n.routes) >= n.RoutesLimit {
 			// skip adding more routes when limit reached
 			continue
 		}
-		if _, exists := n.routes[info.NodeID]; !exists {
-			n.routes[info.NodeID] = fromPeer.ID
-			changed = true
-		}
+		changed = n.addRouteLocked(info.NodeID, fromPeer.ID) || changed
 		if info.Nick != "" && n.knownPeers[info.NodeID] != info.Nick {
 			n.knownPeers[info.NodeID] = info.Nick
+			changed = true
+		}
+	}
+	if snapshotComplete {
+		for id, nextHops := range n.routes {
+			if id == fromPeer.ID {
+				continue
+			}
+			if _, stillKnown := advertised[id]; stillKnown {
+				continue
+			}
+			if _, learnedViaPeer := nextHops[fromPeer.ID]; !learnedViaPeer {
+				continue
+			}
+			delete(nextHops, fromPeer.ID)
+			if len(nextHops) == 0 {
+				delete(n.routes, id)
+				if _, connected := n.peers[id]; !connected {
+					delete(n.knownPeers, id)
+				}
+			}
 			changed = true
 		}
 	}
@@ -692,6 +745,7 @@ func (n *Node) updateRoutesFromHandshake(fromPeer *peer.Peer, payload protocol.H
 
 	if changed {
 		n.Events <- Event{Type: "peers"}
+		n.Broadcast(n.CreateHandshake(), fromPeer.ID)
 	}
 }
 

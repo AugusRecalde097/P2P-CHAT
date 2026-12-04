@@ -10,7 +10,7 @@ El proyecto ya funciona como un prototipo funcional de red P2P con:
 - Generación de claves ECDH P-256 y pares de firma ed25519 por nodo.
 - Handshakes firmados para validar la identidad del peer antes de aceptar la sesión.
 - Derivación de una clave compartida por enlace para cifrar mensajes directos con AES-256-GCM.
-- Enrutamiento básico de mensajes, propagación limitada de peers conocidos y ACKs para confirmación de entrega.
+- Enrutamiento de mensajes con múltiples siguientes saltos, propagación limitada de peers conocidos y ACKs para confirmación de entrega.
 - TUI interactiva con conversación e información de peers en una sola pantalla.
 - CLI opcional con comandos para conectar, listar peers, enviar mensajes directos o globales y cambiar nick.
 
@@ -83,7 +83,7 @@ El proyecto sigue siendo un prototipo y tiene varias limitaciones importantes:
 - El cifrado actual es hop-by-hop por enlace, no end-to-end para mensajes privados.
 - El enrutamiento es básico y depende de la propagación de peers conocidos.
 - No hay almacenamiento persistente ni recuperación de estado tras reinicio.
-- La cobertura automatizada es parcial; todavía no hay pruebas de integración que levanten varios nodos juntos.
+- La cobertura automatizada es parcial; hay pruebas de integración para handshakes, enrutamiento y retiro de rutas entre nodos.
 - La carpeta `transport/` está vacía y está preparada para una abstracción más limpia del transporte.
 
 ## Dependencias
