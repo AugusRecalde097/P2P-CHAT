@@ -39,6 +39,7 @@ type cacheEntry struct {
 }
 
 type LRUCache struct {
+	mu       sync.Mutex
 	capacity int
 	ll       *list.List
 	items    map[string]*list.Element
@@ -53,6 +54,26 @@ func NewLRUCache(capacity int) *LRUCache {
 }
 
 func (c *LRUCache) Add(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.add(key)
+}
+
+func (c *LRUCache) AddIfAbsent(key string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if elem, ok := c.items[key]; ok {
+		c.ll.MoveToFront(elem)
+		return false
+	}
+
+	c.add(key)
+	return true
+}
+
+func (c *LRUCache) add(key string) {
 	if elem, ok := c.items[key]; ok {
 		c.ll.MoveToFront(elem)
 		return
@@ -72,6 +93,9 @@ func (c *LRUCache) Add(key string) {
 }
 
 func (c *LRUCache) Contains(key string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	if elem, ok := c.items[key]; ok {
 		c.ll.MoveToFront(elem)
 		return true
@@ -279,7 +303,7 @@ func (n *Node) AddPeer(p *peer.Peer) {
 	n.mu.Unlock()
 
 	// Informar al resto de peers sobre este nuevo vecino para mejorar el enrutamiento.
-	n.Broadcast(n.CreateHandshake(), p.ID)
+	n.broadcastHandshake(p.ID)
 	n.Events <- Event{Type: "system", Data: p.Nick + " conectado"}
 }
 
@@ -300,7 +324,7 @@ func (n *Node) RemovePeer(id string) {
 
 	if ok {
 		n.Events <- Event{Type: "peers"}
-		n.Broadcast(n.CreateHandshake(), "")
+		n.broadcastHandshake("")
 	}
 
 	if ok && p != nil && p.Nick != "" {
@@ -400,7 +424,7 @@ func (n *Node) HandleMessage(p *peer.Peer, msg protocol.Message) {
 		n.mu.Unlock()
 		n.updateRoutesFromHandshake(p, payload)
 
-		p.Send(n.CreateHandshake())
+		p.Send(n.createHandshakeFor(p.ID))
 
 	case "chat":
 		if n.seenMessages.Contains(msg.ID) {
@@ -427,7 +451,9 @@ func (n *Node) HandleMessage(p *peer.Peer, msg protocol.Message) {
 			msg.IV = ""
 		}
 
-		n.seenMessages.Add(msg.ID)
+		if !n.seenMessages.AddIfAbsent(msg.ID) {
+			return
+		}
 
 		if msg.ToID != nil && *msg.ToID != n.ID {
 			n.forwardMessage(msg, p.ID)
@@ -618,25 +644,38 @@ func (n *Node) UpdateNick(newNick string) {
 	n.Nick = newNick
 	n.mu.Unlock()
 
-	n.Broadcast(n.CreateHandshake(), "")
+	n.broadcastHandshake("")
 	n.Events <- Event{Type: "system", Data: "Nick actualizado a " + newNick}
 }
+
 func (n *Node) CreateHandshake() protocol.Message {
+	return n.createHandshakeFor("")
+}
+
+func (n *Node) createHandshakeFor(peerID string) protocol.Message {
 	knownPeers := []protocol.PeerInfo{}
 	n.mu.RLock()
-	count := 0
-	for id, nick := range n.knownPeers {
+	ids := make([]string, 0, len(n.knownPeers))
+	for id := range n.knownPeers {
 		if id == n.ID {
 			continue
 		}
 		if len(n.routes[id]) == 0 {
 			continue
 		}
-		if count >= n.KnownPeersLimit {
-			break
+		if peerID != "" {
+			if _, routeUsesPeer := n.routes[id][peerID]; routeUsesPeer && len(n.routes[id]) == 1 {
+				continue
+			}
 		}
-		knownPeers = append(knownPeers, protocol.PeerInfo{NodeID: id, Nick: nick})
-		count++
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	if len(ids) > n.KnownPeersLimit {
+		ids = ids[:n.KnownPeersLimit]
+	}
+	for _, id := range ids {
+		knownPeers = append(knownPeers, protocol.PeerInfo{NodeID: id, Nick: n.knownPeers[id]})
 	}
 	n.mu.RUnlock()
 
@@ -662,6 +701,21 @@ func (n *Node) CreateHandshake() protocol.Message {
 		FromNick:  n.Nick,
 		Timestamp: time.Now().Unix(),
 		Payload:   payload,
+	}
+}
+
+func (n *Node) broadcastHandshake(excludeID string) {
+	n.mu.RLock()
+	peers := make(map[string]*peer.Peer, len(n.peers))
+	for id, p := range n.peers {
+		if id != excludeID {
+			peers[id] = p
+		}
+	}
+	n.mu.RUnlock()
+
+	for id, p := range peers {
+		go p.Send(n.createHandshakeFor(id))
 	}
 }
 
@@ -745,7 +799,7 @@ func (n *Node) updateRoutesFromHandshake(fromPeer *peer.Peer, payload protocol.H
 
 	if changed {
 		n.Events <- Event{Type: "peers"}
-		n.Broadcast(n.CreateHandshake(), fromPeer.ID)
+		n.broadcastHandshake(fromPeer.ID)
 	}
 }
 

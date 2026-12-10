@@ -10,7 +10,7 @@ El proyecto ya funciona como un prototipo funcional de red P2P con:
 - Generación de claves ECDH P-256 y pares de firma ed25519 por nodo.
 - Handshakes firmados para validar la identidad del peer antes de aceptar la sesión.
 - Derivación de una clave compartida por enlace para cifrar mensajes directos con AES-256-GCM.
-- Enrutamiento de mensajes con múltiples siguientes saltos, propagación limitada de peers conocidos y ACKs para confirmación de entrega.
+- Enrutamiento de mensajes con múltiples siguientes saltos, anuncios de peers con split horizon para evitar rutas circulares obsoletas, propagación limitada de peers conocidos y ACKs para confirmación de entrega.
 - TUI interactiva con conversación e información de peers en una sola pantalla.
 - CLI opcional con comandos para conectar, listar peers, enviar mensajes directos o globales y cambiar nick.
 

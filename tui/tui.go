@@ -294,7 +294,7 @@ func (m *model) submit() tea.Cmd {
 	case "/exit":
 		return tea.Quit
 	case "/help":
-		m.addSystemRecord("Comandos: /connect ip:port, /peers, /msg ID texto, /broadcast texto, /nick nombre, /history, /graph, /exit. En la lista: ↑/↓ selecciona, Enter activa DM y Esc vuelve al chat global.")
+		m.addSystemRecord("Comandos:\n/connect ip:port\n/peers\n/msg ID texto\n/broadcast texto\n/nick nombre\n/history\n/graph\n/exit\n\nEn la lista: ↑/↓ selecciona, Enter activa DM y Esc vuelve al chat global.")
 	case "/connect":
 		fields := strings.Fields(args)
 		if len(fields) != 1 {

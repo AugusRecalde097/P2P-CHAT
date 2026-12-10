@@ -228,6 +228,41 @@ func TestIndirectPeerRouteWithdrawalPropagatesToNeighbors(t *testing.T) {
 	}
 }
 
+func TestRouteWithdrawalConvergesAcrossCycle(t *testing.T) {
+	alice := NewNode("node-alice-cycle-withdrawal", "Alice")
+	bob := NewNode("node-bob-cycle-withdrawal", "Bob")
+	carol := NewNode("node-carol-cycle-withdrawal", "Carol")
+	dave := NewNode("node-dave-cycle-withdrawal", "Dave")
+
+	abAlice, abBob := connectTestPeers(t, alice, bob)
+	bcBob, bcCarol := connectTestPeers(t, bob, carol)
+	caCarol, caAlice := connectTestPeers(t, carol, alice)
+	cdCarol, cdDave := connectTestPeers(t, carol, dave)
+	defer closeTestPeers(abAlice, abBob, bcBob, bcCarol, caCarol, caAlice, cdCarol, cdDave)
+
+	waitFor(t, 2*time.Second, func() bool {
+		return hasRouteVia(alice, dave.ID, carol.ID) &&
+			hasRouteVia(bob, dave.ID, carol.ID) &&
+			hasRouteVia(alice, dave.ID, bob.ID) &&
+			hasRouteVia(bob, dave.ID, alice.ID)
+	})
+
+	closeTestPeers(cdCarol, cdDave)
+
+	waitFor(t, 2*time.Second, func() bool {
+		alice.mu.RLock()
+		_, aliceHasDave := alice.routes[dave.ID]
+		alice.mu.RUnlock()
+		bob.mu.RLock()
+		_, bobHasDave := bob.routes[dave.ID]
+		bob.mu.RUnlock()
+		carol.mu.RLock()
+		_, carolHasDave := carol.routes[dave.ID]
+		carol.mu.RUnlock()
+		return !aliceHasDave && !bobHasDave && !carolHasDave
+	})
+}
+
 func TestAlternateRouteKeepsDeliveryAvailableAfterLinkFailure(t *testing.T) {
 	alice := NewNode("node-alice-diamond", "Alice")
 	bob := NewNode("node-bob-diamond", "Bob")
@@ -267,6 +302,32 @@ func TestAlternateRouteKeepsDeliveryAvailableAfterLinkFailure(t *testing.T) {
 		alice.mu.RUnlock()
 		return !pending
 	})
+}
+
+func TestBroadcastIsDeliveredOnceAcrossCycle(t *testing.T) {
+	alice := NewNode("node-alice-cycle-broadcast", "Alice")
+	bob := NewNode("node-bob-cycle-broadcast", "Bob")
+	carol := NewNode("node-carol-cycle-broadcast", "Carol")
+
+	abAlice, abBob := connectTestPeers(t, alice, bob)
+	bcBob, bcCarol := connectTestPeers(t, bob, carol)
+	caCarol, caAlice := connectTestPeers(t, carol, alice)
+	defer closeTestPeers(abAlice, abBob, bcBob, bcCarol, caCarol, caAlice)
+
+	message := alice.CreateChatMessage("broadcast en ciclo")
+	alice.Broadcast(message, "")
+
+	waitFor(t, 2*time.Second, func() bool {
+		return countMessage(bob.History(), message.ID) == 1 &&
+			countMessage(carol.History(), message.ID) == 1
+	})
+	time.Sleep(50 * time.Millisecond)
+	if got := countMessage(bob.History(), message.ID); got != 1 {
+		t.Fatalf("expected Bob to record the broadcast once, got %d", got)
+	}
+	if got := countMessage(carol.History(), message.ID); got != 1 {
+		t.Fatalf("expected Carol to record the broadcast once, got %d", got)
+	}
 }
 
 func TestAlternateRouteIsRetainedWhenAnotherNextHopDisconnects(t *testing.T) {
@@ -353,6 +414,16 @@ func hasRouteVia(n *Node, destination, nextHop string) bool {
 	defer n.mu.RUnlock()
 	_, ok := n.routes[destination][nextHop]
 	return ok
+}
+
+func countMessage(messages []protocol.Message, id string) int {
+	count := 0
+	for _, message := range messages {
+		if message.ID == id {
+			count++
+		}
+	}
+	return count
 }
 
 func stringPtr(value string) *string {
