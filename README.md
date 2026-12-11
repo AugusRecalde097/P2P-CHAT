@@ -47,6 +47,7 @@ La TUI se inicia por defecto. El panel muestra peers directos (`●`) e indirect
 - `/msg <shortID> <mensaje>` — enviar un mensaje directo.
 - `/broadcast <mensaje>` — enviar un mensaje a todos los peers conectados.
 - `/nick <nuevoNick>` — actualizar el nick del nodo.
+- `/sound all|dm|off|status` — elegir avisos para todos los mensajes entrantes, solo DM, ninguno o consultar el modo. `all` es el predeterminado; `on` sigue siendo alias de `all`. El cambio dura hasta salir de la TUI.
 - `/history` — volver al final del historial.
 - `/graph` — mostrar la vista ASCII de la red.
 - `/help` — mostrar la ayuda.

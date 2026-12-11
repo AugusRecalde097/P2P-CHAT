@@ -17,6 +17,11 @@ func TestIncomingChatEventAppearsInHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create model: %v", err)
 	}
+	bellCount := 0
+	m.bell = func() error {
+		bellCount++
+		return nil
+	}
 
 	msg := n.CreateChatMessage("Hola desde Bob")
 	msg.FromID = "remote-node"
@@ -28,6 +33,66 @@ func TestIncomingChatEventAppearsInHistory(t *testing.T) {
 	}
 	if m.records[0].sender != "Bob" || m.records[0].text != "Hola desde Bob" {
 		t.Fatalf("unexpected chat record: %+v", m.records[0])
+	}
+	if bellCount != 1 {
+		t.Fatalf("expected one notification bell, got %d", bellCount)
+	}
+}
+
+func TestSoundModesFilterIncomingMessages(t *testing.T) {
+	n := node.NewNode("local-node", "Alice")
+	m, err := newModel(n)
+	if err != nil {
+		t.Fatalf("create model: %v", err)
+	}
+	bellCount := 0
+	m.bell = func() error {
+		bellCount++
+		return nil
+	}
+
+	m.input.SetValue("/sound dm")
+	m.submit()
+	if m.soundMode != soundDirect {
+		t.Fatal("expected /sound dm to select direct-message notifications")
+	}
+
+	remoteMessage := n.CreateChatMessage("mensaje entrante")
+	remoteMessage.FromID = "remote-node"
+	remoteMessage.FromNick = "Bob"
+	m.handleEvent(node.Event{Type: "chat", Data: remoteMessage})
+	if bellCount != 0 {
+		t.Fatalf("expected no notification for global messages in DM mode, got %d", bellCount)
+	}
+
+	directMessage := n.CreateChatMessage("mensaje directo")
+	directMessage.FromID = "remote-node"
+	directMessage.FromNick = "Bob"
+	recipient := n.ID
+	directMessage.ToID = &recipient
+	m.handleEvent(node.Event{Type: "chat", Data: directMessage})
+	if bellCount != 1 {
+		t.Fatalf("expected notification for a direct message in DM mode, got %d", bellCount)
+	}
+
+	ownMessage := n.CreateChatMessage("eco propio")
+	m.handleEvent(node.Event{Type: "chat", Data: ownMessage})
+	if bellCount != 1 {
+		t.Fatalf("expected no notification for own messages, got %d bells", bellCount)
+	}
+
+	m.input.SetValue("/sound off")
+	m.submit()
+	m.handleEvent(node.Event{Type: "chat", Data: directMessage})
+	if m.soundMode != soundOff || bellCount != 1 {
+		t.Fatalf("expected /sound off to silence notifications, mode=%d bells=%d", m.soundMode, bellCount)
+	}
+
+	m.input.SetValue("/sound all")
+	m.submit()
+	m.handleEvent(node.Event{Type: "chat", Data: remoteMessage})
+	if m.soundMode != soundAll || bellCount != 2 {
+		t.Fatalf("expected /sound all to notify for global messages, mode=%d bells=%d", m.soundMode, bellCount)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"os"
 	"strings"
 	"time"
 
@@ -23,6 +24,14 @@ const (
 	normalRecord recordKind = iota
 	directRecord
 	systemRecord
+)
+
+type soundMode int
+
+const (
+	soundOff soundMode = iota
+	soundDirect
+	soundAll
 )
 
 type chatRecord struct {
@@ -45,6 +54,8 @@ type model struct {
 	dmRecipientNick string
 	width           int
 	height          int
+	soundMode       soundMode
+	bell            func() error
 }
 
 type eventMsg struct {
@@ -96,12 +107,17 @@ func Run(n *node.Node) error {
 
 func newModel(n *node.Node) (*model, error) {
 	m := &model{
-		node:    n,
-		input:   textinput.New(),
-		history: viewport.New(),
-		peers:   n.ListPeersConnect(),
-		width:   100,
-		height:  30,
+		node:      n,
+		input:     textinput.New(),
+		history:   viewport.New(),
+		peers:     n.ListPeersConnect(),
+		width:     100,
+		height:    30,
+		soundMode: soundAll,
+		bell: func() error {
+			_, err := os.Stdout.Write([]byte("\a"))
+			return err
+		},
 	}
 	m.input.Prompt = "> "
 	m.input.Placeholder = "Escribe un mensaje…"
@@ -294,7 +310,7 @@ func (m *model) submit() tea.Cmd {
 	case "/exit":
 		return tea.Quit
 	case "/help":
-		m.addSystemRecord("Comandos:\n/connect ip:port\n/peers\n/msg ID texto\n/broadcast texto\n/nick nombre\n/history\n/graph\n/exit\n\nEn la lista: ↑/↓ selecciona, Enter activa DM y Esc vuelve al chat global.")
+		m.addSystemRecord("Comandos:\n/connect ip:port\n/peers\n/msg ID texto\n/broadcast texto\n/nick nombre\n/sound all|dm|off|status\n/history\n/graph\n/exit\n\nEn la lista: ↑/↓ selecciona, Enter activa DM y Esc vuelve al chat global.")
 	case "/connect":
 		fields := strings.Fields(args)
 		if len(fields) != 1 {
@@ -345,6 +361,29 @@ func (m *model) submit() tea.Cmd {
 		}
 	case "/history":
 		m.history.GotoBottom()
+	case "/sound":
+		switch strings.ToLower(args) {
+		case "all", "on":
+			m.soundMode = soundAll
+			m.addSystemRecord("Aviso sonoro activado para todos los mensajes entrantes.")
+		case "dm":
+			m.soundMode = soundDirect
+			m.addSystemRecord("Aviso sonoro activado solo para mensajes directos.")
+		case "off":
+			m.soundMode = soundOff
+			m.addSystemRecord("Aviso sonoro desactivado.")
+		case "status":
+			status := "desactivado"
+			switch m.soundMode {
+			case soundDirect:
+				status = "solo mensajes directos"
+			case soundAll:
+				status = "todos los mensajes entrantes"
+			}
+			m.addSystemRecord("Aviso sonoro " + status + ".")
+		default:
+			m.addSystemRecord("Uso: /sound all|dm|off|status")
+		}
 	case "/graph":
 		peerInfos := make([]ui.PeerInfo, 0, len(m.peers))
 		for _, p := range m.peers {
@@ -375,6 +414,13 @@ func (m *model) handleEvent(event node.Event) {
 			return
 		}
 		m.addRecord(record)
+		shouldRing := m.soundMode == soundAll ||
+			(m.soundMode == soundDirect && record.kind == directRecord)
+		if shouldRing && msg.FromID != m.node.ID {
+			if err := m.bell(); err != nil {
+				m.addSystemRecord(fmt.Sprintf("No se pudo emitir el aviso sonoro: %v", err))
+			}
+		}
 	case "ack":
 		id, ok := event.Data.(string)
 		if !ok {
@@ -610,10 +656,11 @@ func (m *model) renderPeers() string {
 		}
 		marker := "  " + connection + " "
 		style := peerStyle
-		if peer.ID == m.selectedPeerID {
+		switch peer.ID {
+case m.selectedPeerID:
 			marker = "› " + connection + " "
 			style = titleStyle
-		} else if peer.ID == m.dmRecipientID {
+		case m.dmRecipientID:
 			marker = "→ " + connection + " "
 			style = directStyle
 		}
