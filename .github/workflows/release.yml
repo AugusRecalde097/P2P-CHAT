@@ -1,8 +1,10 @@
 name: Release
 
+# Publica un release al subir un tag de versión, por ejemplo:
+#   git tag -a v2.0.0 -m "Versión 2.0.0" && git push origin v2.0.0
 on:
   push:
-    branches: ["main"]
+    tags: ["v*"]
 
 permissions:
   contents: write
@@ -27,19 +29,15 @@ jobs:
       - name: Build binaries
         run: |
           mkdir -p dist
-          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/p2p-chat-linux-amd64 .
-          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/p2p-chat-windows-amd64.exe .
-
-      - name: Set version
-        id: version
-        run: echo "tag=v$(date -u +'%Y.%m.%d')-${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          VERSION="${GITHUB_REF_NAME}"
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "dist/p2p-chat-${VERSION}-linux-amd64" .
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "dist/p2p-chat-${VERSION}-windows-amd64.exe" .
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ steps.version.outputs.tag }}
-          name: Release ${{ steps.version.outputs.tag }}
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
           generate_release_notes: true
           files: |
-            dist/p2p-chat-linux-amd64
-            dist/p2p-chat-windows-amd64.exe
+            dist/p2p-chat-*

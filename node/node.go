@@ -26,12 +26,19 @@ type Event struct {
 	Data any
 }
 
-// PeerInfo describes a peer in a structured way for the CLI layer.
+// PeerInfo describes a directly connected or indirectly routed peer.
 type PeerInfo struct {
 	ID        string
 	Nick      string
 	Connected bool
 	Known     bool
+	// Encrypted reports whether a direct peer has an AES-GCM session key.
+	Encrypted bool
+	// NextHop is the directly connected peer used to reach an indirect peer.
+	NextHop     string
+	NextHopNick string
+	// Hops es la distancia en saltos por la mejor ruta (1 para un directo).
+	Hops int
 }
 
 type cacheEntry struct {
@@ -39,6 +46,7 @@ type cacheEntry struct {
 }
 
 type LRUCache struct {
+	mu       sync.Mutex
 	capacity int
 	ll       *list.List
 	items    map[string]*list.Element
@@ -53,6 +61,26 @@ func NewLRUCache(capacity int) *LRUCache {
 }
 
 func (c *LRUCache) Add(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.add(key)
+}
+
+func (c *LRUCache) AddIfAbsent(key string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if elem, ok := c.items[key]; ok {
+		c.ll.MoveToFront(elem)
+		return false
+	}
+
+	c.add(key)
+	return true
+}
+
+func (c *LRUCache) add(key string) {
 	if elem, ok := c.items[key]; ok {
 		c.ll.MoveToFront(elem)
 		return
@@ -72,6 +100,9 @@ func (c *LRUCache) Add(key string) {
 }
 
 func (c *LRUCache) Contains(key string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	if elem, ok := c.items[key]; ok {
 		c.ll.MoveToFront(elem)
 		return true
@@ -93,16 +124,37 @@ type Node struct {
 
 	seenMessages    *LRUCache
 	pendingMessages map[string]bool
-	routes          map[string]string
+	routes          map[string]map[string]int // destino -> siguiente salto -> saltos
 	knownPeers      map[string]string
 	history         []protocol.Message
 	Events          chan Event
 	// limits and rate-limiting
 	MaxPeers         int
 	MessageRateLimit int
+	ControlRateLimit int
 	RateWindow       time.Duration
-	KnownPeersLimit  int
 	RoutesLimit      int
+	// UpdateInterval es el tiempo mínimo entre dos rondas de anuncios
+	// (handshakes y routes) a los vecinos. El primer cambio con la red quieta
+	// sale enseguida; los que llegan dentro del intervalo se agrupan en la
+	// ronda siguiente. 0 = sin límite, una ronda por cambio.
+	UpdateInterval time.Duration
+	// PeerEventInterval es el tiempo mínimo entre dos eventos "peers" a la
+	// interfaz. El primer cambio avisa enseguida; los que llegan dentro del
+	// intervalo salen juntos en un solo evento. 0 = un evento por cambio.
+	PeerEventInterval time.Duration
+
+	adverts map[string]map[string]advert // peerID -> destino -> lo último que anunció
+
+	evMu     sync.Mutex
+	evTimer  *time.Timer
+	evLastAt time.Time
+
+	hsMu        sync.Mutex
+	hsTimer     *time.Timer
+	hsLastFlush time.Time
+	hsLastSent  map[string]string     // peerID -> contenido firmado del último handshake enviado
+	rtSync      map[string]*routeSync // peerID -> lo último que se le anunció por "routes"
 }
 
 func shortID(id string) string {
@@ -126,24 +178,29 @@ func NewNode(id, nick string) *Node {
 
 func newNodeWithKeys(id, nick string, privKey *ecdh.PrivateKey, signPub ed25519.PublicKey, signPriv ed25519.PrivateKey) *Node {
 	return &Node{
-		ID:               id,
-		Nick:             nick,
-		PrivateKey:       privKey,
-		PublicKey:        hex.EncodeToString(privKey.PublicKey().Bytes()),
-		SignPrivateKey:   signPriv,
-		SignPublicKey:    base64.StdEncoding.EncodeToString(signPub),
-		peers:            make(map[string]*peer.Peer),
-		Events:           make(chan Event, 20),
-		seenMessages:     NewLRUCache(1024),
-		pendingMessages:  make(map[string]bool),
-		routes:           make(map[string]string),
-		knownPeers:       make(map[string]string),
-		history:          make([]protocol.Message, 0),
-		MaxPeers:         50,
-		MessageRateLimit: 20,
-		RateWindow:       time.Second,
-		KnownPeersLimit:  100,
-		RoutesLimit:      500,
+		ID:                id,
+		Nick:              nick,
+		PrivateKey:        privKey,
+		PublicKey:         hex.EncodeToString(privKey.PublicKey().Bytes()),
+		SignPrivateKey:    signPriv,
+		SignPublicKey:     base64.StdEncoding.EncodeToString(signPub),
+		peers:             make(map[string]*peer.Peer),
+		Events:            make(chan Event, 20),
+		seenMessages:      NewLRUCache(1024),
+		pendingMessages:   make(map[string]bool),
+		routes:            make(map[string]map[string]int),
+		knownPeers:        make(map[string]string),
+		history:           make([]protocol.Message, 0),
+		MaxPeers:          50,
+		MessageRateLimit:  20,
+		ControlRateLimit:  50,
+		RateWindow:        time.Second,
+		RoutesLimit:       500,
+		UpdateInterval:    100 * time.Millisecond,
+		PeerEventInterval: 100 * time.Millisecond,
+		adverts:           make(map[string]map[string]advert),
+		hsLastSent:        make(map[string]string),
+		rtSync:            make(map[string]*routeSync),
 	}
 }
 
@@ -182,14 +239,12 @@ func (n *Node) handleNewConnection(conn net.Conn) {
 
 	p := peer.NewPeer(conn, n)
 
-	// assign rate limiting to peer from node defaults
-	p.RateLimit = n.MessageRateLimit
-	p.RateWindow = n.RateWindow
+	n.ConfigurePeer(p)
 
-	go p.ReadLoop()
-
-	// enviar handshake también en conexiones entrantes
+	// El handshake sale antes de empezar a leer: así es siempre lo primero que
+	// recibe el otro lado, antes que cualquier "routes" nuestro.
 	p.Send(n.CreateHandshake())
+	go p.ReadLoop()
 }
 
 func (n *Node) Connect(addr string) error {
@@ -199,21 +254,28 @@ func (n *Node) Connect(addr string) error {
 	}
 
 	p := peer.NewPeer(conn, n)
-	p.RateLimit = n.MessageRateLimit
-	p.RateWindow = n.RateWindow
-	go p.ReadLoop()
+	n.ConfigurePeer(p)
 
+	// El handshake sale antes de empezar a leer (ver handleNewConnection).
 	p.Send(n.CreateHandshake())
+	go p.ReadLoop()
 
 	return nil
 }
 
-// ListPeersConnect returns structured peer information for UI rendering.
+// ConfigurePeer aplica a un peer los límites de tráfico del nodo.
+func (n *Node) ConfigurePeer(p *peer.Peer) {
+	p.RateLimit = n.MessageRateLimit
+	p.ControlRateLimit = n.ControlRateLimit
+	p.RateWindow = n.RateWindow
+}
+
+// ListPeersConnect returns structured information for all peers with routes.
 func (n *Node) ListPeersConnect() []PeerInfo {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
 
-	infos := make([]PeerInfo, 0, len(n.peers))
+	infos := make([]PeerInfo, 0, len(n.routes))
 	for id, p := range n.peers {
 		nick := p.Nick
 		if nick == "" {
@@ -224,10 +286,42 @@ func (n *Node) ListPeersConnect() []PeerInfo {
 			Nick:      nick,
 			Connected: true,
 			Known:     true,
+			Encrypted: p.SharedKey != nil,
+			Hops:      1,
+		})
+	}
+	for id := range n.routes {
+		if _, connected := n.peers[id]; connected || id == n.ID {
+			continue
+		}
+		nick := n.knownPeers[id]
+		if nick == "" {
+			nick = shortID(id)
+		}
+		// La misma elección que routeForExcluding: la mejor ruta disponible.
+		via, hops, _ := n.bestRouteLocked(id, "")
+		viaNick := ""
+		if p, ok := n.peers[via]; ok {
+			viaNick = p.Nick
+		}
+		if via != "" && viaNick == "" {
+			viaNick = shortID(via)
+		}
+		infos = append(infos, PeerInfo{
+			ID:          id,
+			Nick:        nick,
+			Connected:   false,
+			Known:       true,
+			NextHop:     via,
+			NextHopNick: viaNick,
+			Hops:        hops,
 		})
 	}
 
 	sort.Slice(infos, func(i, j int) bool {
+		if infos[i].Nick == infos[j].Nick {
+			return infos[i].ID < infos[j].ID
+		}
 		return infos[i].Nick < infos[j].Nick
 	})
 
@@ -243,14 +337,14 @@ func (n *Node) AddPeer(p *peer.Peer) {
 	}
 
 	n.peers[p.ID] = p
-	n.routes[p.ID] = p.ID
 	if p.Nick != "" {
 		n.knownPeers[p.ID] = p.Nick
 	}
+	n.recomputeRoutesLocked()
 	n.mu.Unlock()
 
 	// Informar al resto de peers sobre este nuevo vecino para mejorar el enrutamiento.
-	n.Broadcast(n.CreateHandshake(), p.ID)
+	n.scheduleRouteBroadcast()
 	n.Events <- Event{Type: "system", Data: p.Nick + " conectado"}
 }
 
@@ -259,22 +353,54 @@ func (n *Node) RemovePeer(id string) {
 	p, ok := n.peers[id]
 	if ok {
 		delete(n.peers, id)
-		// delete(n.knownPeers, id)
-		for dest, via := range n.routes {
-			if via == id {
-				delete(n.routes, dest)
-			}
-		}
+		delete(n.adverts, id)
+		n.recomputeRoutesLocked()
 	}
 	n.mu.Unlock()
 
-	// if ok {
-	// 	n.Broadcast(n.CreateHandshake(), "")
-	// }
+	if ok {
+		n.hsMu.Lock()
+		delete(n.hsLastSent, id)
+		delete(n.rtSync, id)
+		n.hsMu.Unlock()
+		n.notifyPeersChanged()
+		n.scheduleRouteBroadcast()
+	}
 
 	if ok && p != nil && p.Nick != "" {
 		n.Events <- Event{Type: "system", Data: p.Nick + " desconectado"}
 	}
+}
+
+// notifyPeersChanged avisa a la interfaz que cambió la lista de peers. Si el
+// último aviso fue hace más de PeerEventInterval, avisa ya; si no, programa un
+// único aviso al cumplirse el intervalo. La interfaz lee la lista al procesar
+// el evento, así que siempre muestra el último estado.
+func (n *Node) notifyPeersChanged() {
+	if n.PeerEventInterval <= 0 {
+		n.Events <- Event{Type: "peers"}
+		return
+	}
+	n.evMu.Lock()
+	if n.evTimer != nil {
+		n.evMu.Unlock()
+		return // ya hay un aviso pendiente que cubre este cambio
+	}
+	wait := n.PeerEventInterval - time.Since(n.evLastAt)
+	if wait <= 0 {
+		n.evLastAt = time.Now()
+		n.evMu.Unlock()
+		n.Events <- Event{Type: "peers"}
+		return
+	}
+	n.evTimer = time.AfterFunc(wait, func() {
+		n.evMu.Lock()
+		n.evTimer = nil
+		n.evLastAt = time.Now()
+		n.evMu.Unlock()
+		n.Events <- Event{Type: "peers"}
+	})
+	n.evMu.Unlock()
 }
 
 func (n *Node) Broadcast(msg protocol.Message, excludeID string) {
@@ -316,7 +442,6 @@ func (n *Node) HandleMessage(p *peer.Peer, msg protocol.Message) {
 			NodeID:        payload.NodeID,
 			Nick:          payload.Nick,
 			PublicKey:     payload.PublicKey,
-			KnownPeers:    payload.KnownPeers,
 			SignPublicKey: payload.SignPublicKey,
 		}
 		signedData, err := json.Marshal(signaturePayload)
@@ -333,14 +458,16 @@ func (n *Node) HandleMessage(p *peer.Peer, msg protocol.Message) {
 		}
 
 		if p.Identified {
+			// Un handshake posterior solo puede traer un nick nuevo.
 			if payload.NodeID == p.ID && payload.Nick != p.Nick {
 				p.Nick = payload.Nick
+				n.mu.Lock()
+				n.knownPeers[p.ID] = p.Nick
+				n.mu.Unlock()
 				n.Events <- Event{Type: "system", Data: payload.Nick + " actualizó su nick"}
+				n.notifyPeersChanged()
+				n.scheduleRouteBroadcast() // los vecinos ven el nick en nuestro anuncio
 			}
-			n.updateRoutesFromHandshake(p, payload)
-			n.mu.Lock()
-			n.knownPeers[p.ID] = p.Nick
-			n.mu.Unlock()
 			return
 		}
 
@@ -355,6 +482,11 @@ func (n *Node) HandleMessage(p *peer.Peer, msg protocol.Message) {
 		p.SignPublicKey = payload.SignPublicKey
 		p.Identified = true
 
+		// El vecino ya nos identificó con nuestro handshake inicial: no hace
+		// falta otro. Se marca antes de AddPeer para que la ronda que dispara
+		// no se lo mande; el próximo saldrá solo si cambia el nick.
+		n.markHandshakeSent(p)
+
 		// Derivar clave compartida desde la clave pública recibida
 		sharedKey, err := crypto.DeriveSharedSecret(n.PrivateKey, payload.PublicKey)
 		if err == nil {
@@ -367,9 +499,32 @@ func (n *Node) HandleMessage(p *peer.Peer, msg protocol.Message) {
 		n.mu.Lock()
 		n.knownPeers[p.ID] = p.Nick
 		n.mu.Unlock()
-		n.updateRoutesFromHandshake(p, payload)
 
-		p.Send(n.CreateHandshake())
+		// Tabla completa de rutas para el vecino nuevo.
+		n.syncRoutesTo(p)
+
+		// Lo que llegó antes del handshake se procesa ahora, en orden.
+		early := p.Early
+		p.Early = nil
+		for _, m := range early {
+			n.HandleMessage(p, m)
+		}
+
+	case "routes":
+		if !p.Identified {
+			// Llegó antes del handshake: se aplica al identificar al peer.
+			// Perderlo dejaría incompleta la base de los deltas siguientes.
+			if len(p.Early) < maxEarlyMessages {
+				p.Early = append(p.Early, msg)
+			}
+			return
+		}
+		var payload protocol.RoutesPayload
+		if err := json.Unmarshal(msg.Payload, &payload); err != nil {
+			fmt.Printf("invalid routes payload from %v: %v\n", p.ID, err)
+			return
+		}
+		n.updateRoutesFromAdvert(p, payload)
 
 	case "chat":
 		if n.seenMessages.Contains(msg.ID) {
@@ -396,7 +551,9 @@ func (n *Node) HandleMessage(p *peer.Peer, msg protocol.Message) {
 			msg.IV = ""
 		}
 
-		n.seenMessages.Add(msg.ID)
+		if !n.seenMessages.AddIfAbsent(msg.ID) {
+			return
+		}
 
 		if msg.ToID != nil && *msg.ToID != n.ID {
 			n.forwardMessage(msg, p.ID)
@@ -413,7 +570,15 @@ func (n *Node) HandleMessage(p *peer.Peer, msg protocol.Message) {
 
 		n.RecordHistory(msg)
 		ack := n.CreateAck(msg.ID, msg.FromID)
-		n.SendTo(msg.FromID, ack)
+		if _, ok := n.routeForExcluding(msg.FromID, ""); ok {
+			n.SendTo(msg.FromID, ack)
+		} else {
+			// Sin ruta al origen (por ejemplo, si la ruta de vuelta todavía no
+			// convergió): el ACK vuelve por el vecino que entregó el DM, que sí
+			// sabe llegar.
+			ack.TTL = DefaultTTL
+			n.sendMessageToPeer(p, ack)
+		}
 		n.Events <- Event{Type: "chat", Data: msg}
 
 	case "ack":
@@ -436,14 +601,26 @@ func (n *Node) HandleMessage(p *peer.Peer, msg protocol.Message) {
 	}
 }
 
+// maxEarlyMessages limita cuántos "routes" se guardan de un peer que todavía
+// no mandó su handshake.
+const maxEarlyMessages = 8
+
+// DefaultTTL es la cantidad máxima de saltos de un mensaje.
+const DefaultTTL = 8
+
+// SendTo envía un mensaje originado en este nodo. Si no trae TTL (como los ACK)
+// se usa DefaultTTL; el TTL solo se asigna en el origen, nunca al reenviar.
 func (n *Node) SendTo(id string, msg protocol.Message) {
-	routeID, ok := n.routeFor(id)
+	if msg.TTL == 0 {
+		msg.TTL = DefaultTTL
+	}
+	n.sendToExcluding(id, msg, "")
+}
+
+func (n *Node) sendToExcluding(id string, msg protocol.Message, excludeID string) {
+	routeID, ok := n.routeForExcluding(id, excludeID)
 	if !ok {
 		return
-	}
-
-	if msg.TTL == 0 {
-		msg.TTL = 8
 	}
 
 	n.mu.RLock()
@@ -472,28 +649,17 @@ func (n *Node) sendMessageToPeer(p *peer.Peer, msg protocol.Message) {
 	go p.Send(msg)
 }
 
-func (n *Node) routeFor(destID string) (string, bool) {
-	n.mu.RLock()
-	defer n.mu.RUnlock()
-
-	if _, ok := n.peers[destID]; ok {
-		return destID, true
-	}
-
-	nextHop, ok := n.routes[destID]
-	return nextHop, ok
-}
-
+// forwardMessage reenvía un mensaje ajeno. El TTL se decrementa una sola vez
+// por salto; si llegaría a 0 se descarta, porque el siguiente nodo lo tiraría.
 func (n *Node) forwardMessage(msg protocol.Message, excludeID string) {
+	msg.TTL--
 	if msg.TTL <= 0 {
 		return
 	}
 
 	if msg.ToID != nil {
-		destPeerID, ok := n.routeFor(*msg.ToID)
-		if ok && destPeerID != excludeID {
-			msg.TTL--
-			n.SendTo(*msg.ToID, msg)
+		if _, ok := n.routeForExcluding(*msg.ToID, excludeID); ok {
+			n.sendToExcluding(*msg.ToID, msg, excludeID)
 			return
 		}
 	}
@@ -503,7 +669,6 @@ func (n *Node) forwardMessage(msg protocol.Message, excludeID string) {
 		if id == excludeID {
 			continue
 		}
-		msg.TTL--
 		n.sendMessageToPeer(p, msg)
 	}
 	n.mu.RUnlock()
@@ -526,7 +691,7 @@ func (n *Node) ListPeers() []string {
 		list = append(list, shortID(id)+" ("+p.Nick+")"+encrypted+" — "+status)
 	}
 
-	for id, via := range n.routes {
+	for id := range n.routes {
 		if id == n.ID {
 			continue
 		}
@@ -537,7 +702,11 @@ func (n *Node) ListPeers() []string {
 		if nick == "" {
 			nick = "desconocido"
 		}
-		list = append(list, shortID(id)+" ("+nick+") — indirect vía "+shortID(via))
+		via, hops, ok := n.bestRouteLocked(id, "")
+		if !ok {
+			continue
+		}
+		list = append(list, fmt.Sprintf("%s (%s) — indirect vía %s, %d saltos", shortID(id), nick, shortID(via), hops))
 	}
 
 	return list
@@ -561,53 +730,27 @@ func (n *Node) ResolveShortID(short string) (string, bool) {
 	return "", false
 }
 
+// CurrentNick returns the local nick under the node lock.
+func (n *Node) CurrentNick() string {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	return n.Nick
+}
+
 func (n *Node) UpdateNick(newNick string) {
 	n.mu.Lock()
 	n.Nick = newNick
 	n.mu.Unlock()
 
-	n.Broadcast(n.CreateHandshake(), "")
+	n.scheduleRouteBroadcast()
 	n.Events <- Event{Type: "system", Data: "Nick actualizado a " + newNick}
 }
+
+// CreateHandshake arma el handshake firmado con el que el nodo se identifica
+// al abrir una conexión. Las rutas viajan aparte, en mensajes "routes".
 func (n *Node) CreateHandshake() protocol.Message {
-	knownPeers := []protocol.PeerInfo{}
-	n.mu.RLock()
-	count := 0
-	for id, nick := range n.knownPeers {
-		if id == n.ID {
-			continue
-		}
-		if count >= n.KnownPeersLimit {
-			break
-		}
-		knownPeers = append(knownPeers, protocol.PeerInfo{NodeID: id, Nick: nick})
-		count++
-	}
-	n.mu.RUnlock()
-
-	handshake := protocol.HandshakePayload{
-		NodeID:        n.ID,
-		Nick:          n.Nick,
-		PublicKey:     n.PublicKey,
-		KnownPeers:    knownPeers,
-		SignPublicKey: n.SignPublicKey,
-	}
-
-	signData, _ := json.Marshal(handshake)
-	signature, err := crypto.SignMessage(n.SignPrivateKey, signData)
-	if err == nil {
-		handshake.Signature = signature
-	}
-
-	payload, _ := json.Marshal(handshake)
-
-	return protocol.Message{
-		Type:      "handshake",
-		FromID:    n.ID,
-		FromNick:  n.Nick,
-		Timestamp: time.Now().Unix(),
-		Payload:   payload,
-	}
+	msg, _ := n.buildHandshake()
+	return msg
 }
 
 func (n *Node) CreateChatMessage(text string) protocol.Message {
@@ -621,7 +764,7 @@ func (n *Node) CreateChatMessage(text string) protocol.Message {
 		FromID:    n.ID,
 		FromNick:  n.Nick,
 		Timestamp: time.Now().Unix(),
-		TTL:       8,
+		TTL:       DefaultTTL,
 		Payload:   payload,
 	}
 }
@@ -639,31 +782,6 @@ func (n *Node) CreateAck(messageID, toID string) protocol.Message {
 		ToID:      &toID,
 		Timestamp: time.Now().Unix(),
 		Payload:   payload,
-	}
-}
-
-func (n *Node) updateRoutesFromHandshake(fromPeer *peer.Peer, payload protocol.HandshakePayload) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-
-	n.routes[fromPeer.ID] = fromPeer.ID
-	for _, info := range payload.KnownPeers {
-		if info.NodeID == n.ID || info.NodeID == fromPeer.ID {
-			continue
-		}
-		if _, exists := n.peers[info.NodeID]; exists {
-			continue
-		}
-		if len(n.routes) >= n.RoutesLimit {
-			// skip adding more routes when limit reached
-			continue
-		}
-		if _, exists := n.routes[info.NodeID]; !exists {
-			n.routes[info.NodeID] = fromPeer.ID
-		}
-		if info.Nick != "" {
-			n.knownPeers[info.NodeID] = info.Nick
-		}
 	}
 }
 

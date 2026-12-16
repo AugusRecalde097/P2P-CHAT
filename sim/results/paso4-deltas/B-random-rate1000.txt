@@ -1,0 +1,32 @@
+SIMULACIÓN P2P · 100 nodos · topología random · seed 1
+Enlaces 200 · grado medio 4.0 · grado máx 10 · diámetro 7 saltos · TTL 8 · rate limit 1000 msg/s por peer
+Control (handshake + routes): límite 50/s (valor del nodo) por peer · como mucho una ronda cada 100ms (valor del nodo)
+
+FASE             ESTADO     CONVERGENCIA*  MSGS CONTROL  BYTES CONTROL  BYTES/NODO  ENLACES CAÍDOS  RUTAS FALTAN/FANTASMA  SALTOS ≠ ÓPTIMO  EVENTOS UI  NODO MÁS CARGADO
+Arranque         convergió  380ms          5958          4.7 MB         47.8 KB     0               0 / 0                  0                5336        n015 (122.5 KB)
+Salida de n000   convergió  620ms          1499          366.2 KB       3.7 KB      0               0 / 0                  0                1519        n006 (11.2 KB)
+Entrada de n100  convergió  510ms          734           275.5 KB       2.8 KB      0               0 / 0                  0                725         n072 (33.3 KB)
+* tiempo desde el último cambio de topología hasta el último mensaje de control.
+Rutas faltantes: destinos a 8 saltos o menos que el nodo no conoce.
+
+Mensaje de control promedio: 820 B · 29.8 por enlace en el arranque (handshake 817, routes 5141)
+
+ENVÍOS DIRECTOS (después del arranque)
+ORIGEN → DESTINO  ÓPTIMO  TRANSMISIONES  ENTREGADO  ACK  LATENCIA
+n003 → n050       1       1              sí         sí   12.76ms
+n067 → n014       4       4              sí         sí   340µs
+n058 → n059       3       3              sí         sí   1.17ms
+n046 → n023       5       5              sí         sí   1.11ms
+n024 → n087       2       2              sí         sí   530µs
+n057 → n074       3       3              sí         sí   440µs
+n039 → n031       4       4              sí         sí   1.12ms
+n046 → n083       3       3              sí         sí   1.48ms
+n028 → n016       3       3              sí         sí   1.51ms
+n026 → n077       4       4              sí         sí   1.85ms
+Recorrido n003 → n050: n003>n050
+… y 21 envíos más
+
+Resumen: entregados 31/31 (100%) · ACK 31/31 · por camino mínimo 31/31
+Transmisiones promedio 3.45 vs óptimo 3.45 (estiramiento 1.00x) · latencia p50 1.12ms · p95 1.85ms · máx 12.76ms
+
+(simulación completa en 8.051s)

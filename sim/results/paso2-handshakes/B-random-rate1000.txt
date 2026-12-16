@@ -1,0 +1,31 @@
+SIMULACIÓN P2P · 100 nodos · topología random · seed 1
+Enlaces 200 · grado medio 4.0 · grado máx 10 · diámetro 7 saltos · TTL 8 · rate limit 1000 msg/s por peer
+Handshakes: límite de control 50/s (valor del nodo) · como mucho una ronda cada 100ms (valor del nodo) · hold-down 1s (valor del nodo)
+
+FASE             ESTADO        CONVERGENCIA*  HANDSHAKES  BYTES CONTROL  BYTES/NODO  ENLACES CAÍDOS  RUTAS FALTAN/FANTASMA  EVENTOS UI  NODO MÁS CARGADO
+Arranque         convergió     270ms          4696        13.5 MB        138.3 KB    0               0 / 0                  4160        n000 (551.6 KB)
+Salida de n000   NO convergió  30.02s         87          313.4 KB       3.1 KB      0               0 / 99                 113         n010 (43.1 KB)
+Entrada de n100  NO convergió  30.01s         390         1.4 MB         14.2 KB     0               0 / 100                373         n020 (32.9 KB)
+* tiempo desde el último cambio de topología hasta el último mensaje de control.
+
+Handshake promedio: 2.9 KB · 23.5 handshakes por enlace en el arranque
+
+ENVÍOS DIRECTOS (después del arranque)
+ORIGEN → DESTINO  ÓPTIMO  TRANSMISIONES  ENTREGADO  ACK  LATENCIA
+n003 → n050       1       1              sí         sí   0s
+n067 → n014       4       4              sí         NO   900µs
+n058 → n059       3       8              NO         NO   -
+n046 → n023       5       8              NO         NO   -
+n024 → n087       2       8              NO         NO   -
+n057 → n074       3       7              sí         NO   1.56ms
+n039 → n031       4       8              NO         NO   -
+n046 → n083       3       5              sí         NO   310µs
+n028 → n016       3       8              NO         NO   -
+n026 → n077       4       8              NO         NO   -
+Recorrido n003 → n050: n003>n050
+… y 21 envíos más
+
+Resumen: entregados 12/31 (39%) · ACK 4/31 · por camino mínimo 5/12
+Transmisiones promedio 5.00 vs óptimo 3.08 (estiramiento 1.62x) · latencia p50 1.33ms · p95 1.8ms · máx 1.8ms
+
+(simulación completa en 1m7.606s)

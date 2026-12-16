@@ -1,0 +1,31 @@
+SIMULACIÓN P2P · 100 nodos · topología ring · seed 1
+Enlaces 100 · grado medio 2.0 · grado máx 2 · diámetro 50 saltos · TTL 8 · rate limit 1000 msg/s por peer
+
+FASE             ESTADO     CONVERGENCIA*  HANDSHAKES  BYTES CONTROL  BYTES/NODO  ENLACES CAÍDOS  RUTAS FALTAN/FANTASMA  EVENTOS UI  NODO MÁS CARGADO
+Arranque         convergió  20ms           5641        8.8 MB         90.0 KB     0               0 / 0                  5336        n002 (206.6 KB)
+Salida de n000   convergió  20ms           196         394.6 KB       3.9 KB      0               0 / 0                  198         n015 (4.1 KB)
+Entrada de n100  convergió  20ms           405         1.1 MB         11.2 KB     0               0 / 0                  379         n100 (34.0 KB)
+* tiempo desde el último cambio de topología hasta el último mensaje de control.
+
+Handshake promedio: 1.6 KB · 56.4 handshakes por enlace en el arranque
+
+ENVÍOS DIRECTOS (después del arranque)
+ORIGEN → DESTINO  ÓPTIMO  TRANSMISIONES  ENTREGADO  ACK  LATENCIA
+n003 → n050       47      53             sí         sí   1.64ms
+n081 → n087       6       94             sí         sí   2.77ms
+n047 → n059       12      88             sí         sí   2.78ms
+n081 → n018       37      63             sí         sí   2.28ms
+n025 → n040       15      85             sí         sí   2.75ms
+n056 → n000       44      56             sí         sí   2.09ms
+n094 → n011       17      83             sí         sí   3.13ms
+n062 → n089       27      73             sí         sí   2.63ms
+n028 → n074       46      54             sí         sí   1.63ms
+n011 → n045       34      66             sí         sí   1.79ms
+Recorrido n003 → n050: n003>n002 n002>n001 n001>n000 n000>n099 n099>n098 n098>n097 n097>n096 n096>n095 n095>n094 n094>n093 n093>n092 n092>n091 n091>n090 n090>n089 n089>n088 n088>n087 n087>n086 n086>n085 n085>n084 n084>n083 n083>n082 n082>n081 n081>n080 n080>n079 n079>n078 n078>n077 n077>n076 n076>n075 n075>n074 n074>n073 n073>n072 n072>n071 n071>n070 n070>n069 n069>n068 n068>n067 n067>n066 n066>n065 n065>n064 n064>n063 n063>n062 n062>n061 n061>n060 n060>n059 n059>n058 n058>n057 n057>n056 n056>n055 n055>n054 n054>n053 n053>n052 n052>n051 n051>n050
+… y 20 envíos más
+
+Resumen: entregados 30/30 (100%) · ACK 30/30 · por camino mínimo 12/30
+Transmisiones promedio 52.57 vs óptimo 27.37 (estiramiento 1.92x) · latencia p50 1.7ms · p95 3.13ms · máx 3.68ms
+Pares con camino óptimo mayor al TTL (8): 25 · entregados igual: 25 ← el TTL no limita los DMs ruteados
+
+(simulación completa en 5.247s)
