@@ -126,7 +126,7 @@ func main() {
 		commandLine.Start()
 		return
 	}
-	if err := tui.Run(n); err != nil {
+	if err := tui.Run(n, tui.Options{Mode: options.mode}); err != nil {
 		fmt.Fprintf(os.Stderr, "no se pudo iniciar la TUI: %v\n", err)
 		os.Exit(1)
 	}

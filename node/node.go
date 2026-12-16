@@ -32,6 +32,11 @@ type PeerInfo struct {
 	Nick      string
 	Connected bool
 	Known     bool
+	// Encrypted reports whether a direct peer has an AES-GCM session key.
+	Encrypted bool
+	// NextHop is the directly connected peer used to reach an indirect peer.
+	NextHop     string
+	NextHopNick string
 }
 
 type cacheEntry struct {
@@ -259,9 +264,10 @@ func (n *Node) ListPeersConnect() []PeerInfo {
 			Nick:      nick,
 			Connected: true,
 			Known:     true,
+			Encrypted: p.SharedKey != nil,
 		})
 	}
-	for id := range n.routes {
+	for id, nextHops := range n.routes {
 		if _, connected := n.peers[id]; connected || id == n.ID {
 			continue
 		}
@@ -269,11 +275,27 @@ func (n *Node) ListPeersConnect() []PeerInfo {
 		if nick == "" {
 			nick = shortID(id)
 		}
+		// Same choice as routeForExcluding: lowest connected next hop.
+		via := ""
+		for hop := range nextHops {
+			if _, ok := n.peers[hop]; ok && (via == "" || hop < via) {
+				via = hop
+			}
+		}
+		viaNick := ""
+		if p, ok := n.peers[via]; ok {
+			viaNick = p.Nick
+		}
+		if via != "" && viaNick == "" {
+			viaNick = shortID(via)
+		}
 		infos = append(infos, PeerInfo{
-			ID:        id,
-			Nick:      nick,
-			Connected: false,
-			Known:     true,
+			ID:          id,
+			Nick:        nick,
+			Connected:   false,
+			Known:       true,
+			NextHop:     via,
+			NextHopNick: viaNick,
 		})
 	}
 
@@ -637,6 +659,13 @@ func (n *Node) ResolveShortID(short string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// CurrentNick returns the local nick under the node lock.
+func (n *Node) CurrentNick() string {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	return n.Nick
 }
 
 func (n *Node) UpdateNick(newNick string) {

@@ -448,3 +448,34 @@ func TestRecordHistoryIsSafeUnderConcurrency(t *testing.T) {
 		t.Fatalf("expected %d history entries, got %d", messages, got)
 	}
 }
+
+func TestListPeersConnectReportsEncryptionAndNextHop(t *testing.T) {
+	n := NewNode("node-local", "Local")
+	via := &peer.Peer{ID: "node-via", Nick: "Via", SharedKey: []byte("0123456789abcdef0123456789abcdef")}
+	n.mu.Lock()
+	n.peers[via.ID] = via
+	n.addRouteLocked(via.ID, via.ID)
+	n.addRouteLocked("node-remote", via.ID)
+	n.addRouteLocked("node-remote", "node-gone") // not connected: must be ignored
+	n.knownPeers["node-remote"] = "Remote"
+	n.mu.Unlock()
+
+	infos := n.ListPeersConnect()
+	if len(infos) != 2 {
+		t.Fatalf("expected two peers, got %+v", infos)
+	}
+	for _, info := range infos {
+		switch info.ID {
+		case via.ID:
+			if !info.Connected || !info.Encrypted || info.NextHop != "" {
+				t.Fatalf("unexpected direct peer info: %+v", info)
+			}
+		case "node-remote":
+			if info.Connected || info.Encrypted || info.NextHop != via.ID || info.NextHopNick != "Via" {
+				t.Fatalf("unexpected indirect peer info: %+v", info)
+			}
+		default:
+			t.Fatalf("unexpected peer %+v", info)
+		}
+	}
+}
