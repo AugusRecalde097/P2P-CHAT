@@ -8,11 +8,8 @@ package node
 // supera MaxHops, que funciona como infinito. Así un destino que desaparece
 // deja de anunciarse en como mucho MaxHops rondas, sin rutas fantasma.
 //
-// Compatibilidad: los nodos viejos no conocen "routes" y anuncian sus destinos
-// en el KnownPeers del handshake, sin distancia. A esos vecinos se les sigue
-// mandando KnownPeers, y lo que anuncian se toma como a legacyAdvertHops de
-// ellos. Un vecino pasa a "nuevo" cuando nos manda su primer "routes"; desde ahí
-// se ignora su KnownPeers y nuestros handshakes le llegan sin la lista.
+// El primer "routes" a cada vecino lleva la tabla completa y los siguientes
+// solo los cambios. El handshake solo identifica al nodo (y su nick).
 
 import (
 	"encoding/json"
@@ -28,10 +25,6 @@ import (
 // MaxHops es la distancia máxima de una ruta. Coincide con el TTL: un mensaje
 // no puede recorrer más enlaces, así que una ruta más larga no sirve.
 const MaxHops = DefaultTTL
-
-// legacyAdvertHops es la distancia que se asume para un destino anunciado por
-// un nodo viejo, que no informa distancias.
-const legacyAdvertHops = 1
 
 // routeSync es lo último que se le anunció a un vecino por "routes". El mutex
 // ordena los envíos a ese vecino: cada delta se calcula y se manda contra lo
@@ -189,8 +182,6 @@ func (n *Node) advertisementLocked(to string) []protocol.RouteEntry {
 // reemplaza lo que el vecino había anunciado; un delta se aplica encima.
 func (n *Node) updateRoutesFromAdvert(from *peer.Peer, payload protocol.RoutesPayload) {
 	n.mu.Lock()
-	firstAdvert := !n.routeCapable[from.ID]
-	n.routeCapable[from.ID] = true
 	ads := n.adverts[from.ID]
 	if ads == nil || !payload.Delta {
 		ads = make(map[string]advert, len(payload.Routes))
@@ -212,71 +203,16 @@ func (n *Node) updateRoutesFromAdvert(from *peer.Peer, payload protocol.RoutesPa
 	changed := n.recomputeRoutesLocked()
 	n.mu.Unlock()
 
-	if firstAdvert {
-		// Desde ahora el handshake a este vecino va sin KnownPeers. Se da por
-		// enviado para no mandarle uno solo por ese cambio: el próximo saldrá
-		// cuando cambie el nick.
-		_, content := n.buildHandshakeFor(from.ID)
-		n.hsMu.Lock()
-		n.hsLastSent[from.ID] = content
-		n.hsMu.Unlock()
-	}
 	if changed {
 		n.notifyPeersChanged()
 		n.scheduleRouteBroadcast()
 	}
 }
 
-// updateRoutesFromHandshake toma el KnownPeers de un vecino viejo. Si el
-// vecino ya habla "routes", su KnownPeers se ignora.
-func (n *Node) updateRoutesFromHandshake(fromPeer *peer.Peer, payload protocol.HandshakePayload) {
-	n.mu.Lock()
-	if n.routeCapable[fromPeer.ID] {
-		n.mu.Unlock()
-		return
-	}
-	snapshotComplete := len(payload.KnownPeers) < n.KnownPeersLimit
-	ads := n.adverts[fromPeer.ID]
-	if ads == nil || snapshotComplete {
-		ads = make(map[string]advert, len(payload.KnownPeers))
-		n.adverts[fromPeer.ID] = ads
-	}
-	for _, info := range payload.KnownPeers {
-		if info.NodeID == n.ID || info.NodeID == fromPeer.ID {
-			continue
-		}
-		ads[info.NodeID] = advert{Nick: info.Nick, Hops: legacyAdvertHops}
-	}
-	changed := n.recomputeRoutesLocked()
-	n.mu.Unlock()
-
-	if changed {
-		n.notifyPeersChanged()
-		n.scheduleRouteBroadcast()
-	}
-}
-
-func (n *Node) createHandshakeFor(peerID string) protocol.Message {
-	msg, _ := n.buildHandshakeFor(peerID)
-	return msg
-}
-
-// buildHandshakeFor arma el handshake para un vecino y devuelve también el
-// contenido firmado, que identifica lo anunciado (sin timestamp ni firma).
-// Solo lleva KnownPeers para un vecino viejo ya identificado: el handshake
-// inicial (peerID vacío) y los de vecinos que hablan "routes" van sin lista.
-func (n *Node) buildHandshakeFor(peerID string) (protocol.Message, string) {
-	knownPeers := []protocol.PeerInfo{}
+// buildHandshake arma el handshake firmado y devuelve también el contenido
+// firmado (sin timestamp ni firma), que solo cambia si cambia el nick.
+func (n *Node) buildHandshake() (protocol.Message, string) {
 	n.mu.RLock()
-	if peerID != "" && !n.routeCapable[peerID] {
-		entries := n.advertisementLocked(peerID)
-		if len(entries) > n.KnownPeersLimit {
-			entries = entries[:n.KnownPeersLimit]
-		}
-		for _, e := range entries {
-			knownPeers = append(knownPeers, protocol.PeerInfo{NodeID: e.NodeID, Nick: e.Nick})
-		}
-	}
 	nick := n.Nick
 	n.mu.RUnlock()
 
@@ -284,7 +220,6 @@ func (n *Node) buildHandshakeFor(peerID string) (protocol.Message, string) {
 		NodeID:        n.ID,
 		Nick:          nick,
 		PublicKey:     n.PublicKey,
-		KnownPeers:    knownPeers,
 		SignPublicKey: n.SignPublicKey,
 	}
 
@@ -376,22 +311,13 @@ func routeDiff(prev, next map[string]protocol.RouteEntry) []protocol.RouteEntry 
 }
 
 // markHandshakeSent registra como enviado el handshake actual para el peer sin
-// mandarlo: lo usa un vecino que ya nos identificó con el handshake inicial.
-// Así la próxima ronda solo le manda uno si cambia el nick.
+// mandarlo: el vecino ya nos identificó con el handshake inicial. Así la
+// próxima ronda solo le manda uno si cambia el nick.
 func (n *Node) markHandshakeSent(p *peer.Peer) {
-	_, content := n.buildHandshakeFor(p.ID)
+	_, content := n.buildHandshake()
 	n.hsMu.Lock()
 	n.hsLastSent[p.ID] = content
 	n.hsMu.Unlock()
-}
-
-// sendHandshakeTo envía siempre el handshake al peer y recuerda lo anunciado.
-func (n *Node) sendHandshakeTo(p *peer.Peer) {
-	msg, content := n.buildHandshakeFor(p.ID)
-	n.hsMu.Lock()
-	n.hsLastSent[p.ID] = content
-	n.hsMu.Unlock()
-	p.Send(msg)
 }
 
 // scheduleRouteBroadcast avisa que cambiaron las rutas o el nick. Si la
@@ -421,20 +347,18 @@ func (n *Node) scheduleRouteBroadcast() {
 }
 
 // flushRouteUpdates manda a cada vecino lo que cambió desde el último envío:
-// el handshake (nick y, a vecinos viejos, KnownPeers) y el delta de "routes" a
-// los que lo entienden. Lo que no cambió no se repite.
+// el delta de "routes" y, si cambió el nick, un handshake nuevo. Lo que no
+// cambió no se repite.
 func (n *Node) flushRouteUpdates() {
 	n.mu.RLock()
 	peers := make([]*peer.Peer, 0, len(n.peers))
-	capable := make(map[string]bool, len(n.peers))
-	for id, p := range n.peers {
+	for _, p := range n.peers {
 		peers = append(peers, p)
-		capable[id] = n.routeCapable[id]
 	}
 	n.mu.RUnlock()
 
+	hsMsg, hsContent := n.buildHandshake()
 	for _, p := range peers {
-		hsMsg, hsContent := n.buildHandshakeFor(p.ID)
 		n.hsMu.Lock()
 		sendHs := n.hsLastSent[p.ID] != hsContent
 		if sendHs {
@@ -445,8 +369,6 @@ func (n *Node) flushRouteUpdates() {
 		if sendHs {
 			go p.Send(hsMsg)
 		}
-		if capable[p.ID] {
-			go n.syncRoutesTo(p)
-		}
+		go n.syncRoutesTo(p)
 	}
 }
