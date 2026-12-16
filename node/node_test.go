@@ -1089,3 +1089,43 @@ func TestRoutesReceivedBeforeHandshakeAreApplied(t *testing.T) {
 
 	waitFor(t, 2*time.Second, func() bool { return hasRouteVia(n, "far", remoteNode.ID) })
 }
+
+func TestAckGoesBackThroughIncomingPeerWhenOriginIsUnknown(t *testing.T) {
+	// Un nodo viejo puede entregarnos un DM de alguien que nunca nos anunció:
+	// sin ruta al origen, el ACK vuelve por el vecino que trajo el DM.
+	n := NewNode("node-ack-back", "AckBack")
+	local, remote := net.Pipe()
+	defer remote.Close()
+	in := &peer.Peer{ID: "peer-old", Nick: "Old", Conn: local, Identified: true}
+	n.mu.Lock()
+	n.peers[in.ID] = in
+	n.recomputeRoutesLocked()
+	n.mu.Unlock()
+
+	acks := make(chan protocol.Message, 1)
+	go func() {
+		dec := json.NewDecoder(remote)
+		for {
+			var msg protocol.Message
+			if dec.Decode(&msg) != nil {
+				return
+			}
+			if msg.Type == "ack" {
+				acks <- msg
+			}
+		}
+	}()
+
+	dm := protocol.Message{ID: "dm-from-far", Type: "chat", FromID: "node-far", FromNick: "Far",
+		ToID: stringPtr(n.ID), TTL: 5, Payload: json.RawMessage(`{"message":"hola"}`)}
+	n.HandleMessage(in, dm)
+
+	select {
+	case ack := <-acks:
+		if ack.ToID == nil || *ack.ToID != "node-far" || ack.TTL != DefaultTTL {
+			t.Fatalf("unexpected ack %+v", ack)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected the ack to go back through the incoming peer")
+	}
+}

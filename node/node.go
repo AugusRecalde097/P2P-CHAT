@@ -588,7 +588,15 @@ func (n *Node) HandleMessage(p *peer.Peer, msg protocol.Message) {
 
 		n.RecordHistory(msg)
 		ack := n.CreateAck(msg.ID, msg.FromID)
-		n.SendTo(msg.FromID, ack)
+		if _, ok := n.routeForExcluding(msg.FromID, ""); ok {
+			n.SendTo(msg.FromID, ack)
+		} else {
+			// Sin ruta al origen (puede pasar si nos lo trajo un nodo viejo, que
+			// no reenvía lo que aprende): el ACK vuelve por el vecino que
+			// entregó el DM, que sí sabe llegar.
+			ack.TTL = DefaultTTL
+			n.sendMessageToPeer(p, ack)
+		}
 		n.Events <- Event{Type: "chat", Data: msg}
 
 	case "ack":
