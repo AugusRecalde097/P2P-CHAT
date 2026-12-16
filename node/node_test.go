@@ -54,11 +54,12 @@ func connectTestPeers(t *testing.T, left, right *Node) (*peer.Peer, *peer.Peer) 
 	leftPeer.RateWindow = time.Second
 	rightPeer.RateWindow = time.Second
 
-	go leftPeer.ReadLoop()
-	go rightPeer.ReadLoop()
-
+	// Como el nodo real: el handshake sale antes de empezar a leer.
 	leftPeer.Send(left.CreateHandshake())
 	rightPeer.Send(right.CreateHandshake())
+
+	go leftPeer.ReadLoop()
+	go rightPeer.ReadLoop()
 
 	waitFor(t, 2*time.Second, func() bool {
 		return hasPeer(left, right.ID) && hasPeer(right, left.ID)
@@ -941,4 +942,150 @@ func TestPeerEventsAreCoalesced(t *testing.T) {
 	// Pasado el intervalo, un cambio aislado avisa enseguida.
 	n.notifyPeersChanged()
 	waitFor(t, 50*time.Millisecond, func() bool { return get() == 3 })
+}
+
+func TestInitialHandshakeIsLightAndAnnouncesRoutes(t *testing.T) {
+	n := NewNode("node-initial", "Initial")
+	closePipes := addPipePeers(n, "peer-x")
+	defer closePipes()
+
+	msg := n.CreateHandshake()
+	if !msg.HasCap(protocol.CapRoutes) {
+		t.Fatalf("expected the initial handshake to announce %q, got %v", protocol.CapRoutes, msg.Caps)
+	}
+	var payload protocol.HandshakePayload
+	if err := json.Unmarshal(msg.Payload, &payload); err != nil {
+		t.Fatalf("decode handshake: %v", err)
+	}
+	if len(payload.KnownPeers) != 0 {
+		t.Fatalf("expected no KnownPeers in the initial handshake, got %v", payload.KnownPeers)
+	}
+}
+
+// replyAfterIdentification conecta a n con un nodo remoto que solo manda su
+// handshake inicial (con o sin caps) y devuelve los tipos de lo que n responde.
+func replyAfterIdentification(t *testing.T, withCaps bool) []protocol.Message {
+	t.Helper()
+	n := NewNode("node-reply", "Reply")
+	closePipes := addPipePeers(n, "peer-x")
+	defer closePipes()
+
+	remoteNode := NewNode("node-remote", "Remote")
+	local, remote := net.Pipe()
+	defer remote.Close()
+	p := peer.NewPeer(local, n)
+	p.RateLimit, p.ControlRateLimit = 1000, 1000
+	go p.ReadLoop()
+
+	hello := remoteNode.CreateHandshake()
+	if !withCaps {
+		hello.Caps = nil // así lo manda un nodo viejo
+	}
+	go json.NewEncoder(remote).Encode(hello)
+
+	var got []protocol.Message
+	dec := json.NewDecoder(remote)
+	for {
+		remote.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+		var msg protocol.Message
+		if err := dec.Decode(&msg); err != nil {
+			return got
+		}
+		got = append(got, msg)
+	}
+}
+
+func TestLegacyPeerGetsKnownPeersAfterIdentification(t *testing.T) {
+	got := replyAfterIdentification(t, false)
+	var handshake *protocol.HandshakePayload
+	sawRoutes := false
+	for _, msg := range got {
+		switch msg.Type {
+		case "handshake":
+			var payload protocol.HandshakePayload
+			_ = json.Unmarshal(msg.Payload, &payload)
+			handshake = &payload
+		case "routes":
+			sawRoutes = true
+		}
+	}
+	if handshake == nil || len(handshake.KnownPeers) != 1 || handshake.KnownPeers[0].NodeID != "peer-x" {
+		t.Fatalf("expected a handshake listing peer-x for a legacy peer, got %+v", got)
+	}
+	if !sawRoutes {
+		t.Fatal("expected the routes probe to be sent anyway (a legacy node ignores it)")
+	}
+}
+
+func TestRouteCapablePeerGetsNoSecondHandshake(t *testing.T) {
+	got := replyAfterIdentification(t, true)
+	sawRoutes := false
+	for _, msg := range got {
+		if msg.Type == "handshake" {
+			t.Fatalf("expected no second handshake for a route-capable peer, got %+v", msg)
+		}
+		if msg.Type == "routes" {
+			sawRoutes = true
+		}
+	}
+	if !sawRoutes {
+		t.Fatal("expected the full routes table")
+	}
+}
+
+func TestInitialHandshakeIsFirstOnTheWire(t *testing.T) {
+	// Aunque el handshake del otro lado llegue enseguida, lo primero que sale
+	// por la conexión tiene que ser nuestro handshake: si saliera antes el
+	// "routes", el otro lo descartaría por no tenernos identificados.
+	for i := 0; i < 20; i++ {
+		n := NewNode("node-first", "First")
+		closePipes := addPipePeers(n, "peer-x")
+		remoteNode := NewNode("node-eager", "Eager")
+		local, remote := net.Pipe()
+
+		go json.NewEncoder(remote).Encode(remoteNode.CreateHandshake())
+		go n.handleNewConnection(local)
+
+		remote.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var first protocol.Message
+		if err := json.NewDecoder(remote).Decode(&first); err != nil {
+			t.Fatalf("read first message: %v", err)
+		}
+		remote.Close()
+		closePipes()
+		if first.Type != "handshake" || !first.HasCap(protocol.CapRoutes) {
+			t.Fatalf("attempt %d: expected our initial handshake first, got %q", i, first.Type)
+		}
+	}
+}
+
+func TestRoutesReceivedBeforeHandshakeAreApplied(t *testing.T) {
+	n := NewNode("node-early", "Early")
+	remoteNode := NewNode("node-hasty", "Hasty")
+	local, remote := net.Pipe()
+	defer remote.Close()
+	p := peer.NewPeer(local, n)
+	p.RateLimit, p.ControlRateLimit = 1000, 1000
+	go p.ReadLoop()
+	go func() {
+		dec := json.NewDecoder(remote)
+		for {
+			var msg protocol.Message
+			if dec.Decode(&msg) != nil {
+				return
+			}
+		}
+	}()
+
+	// El vecino manda su tabla antes que su handshake (otro orden de escritura).
+	table, _ := json.Marshal(protocol.RoutesPayload{Routes: []protocol.RouteEntry{{NodeID: "far", Nick: "Far", Hops: 2}}})
+	enc := json.NewEncoder(remote)
+	if err := enc.Encode(protocol.Message{Type: "routes", FromID: remoteNode.ID, Payload: table}); err != nil {
+		t.Fatalf("send routes: %v", err)
+	}
+	if err := enc.Encode(remoteNode.CreateHandshake()); err != nil {
+		t.Fatalf("send handshake: %v", err)
+	}
+
+	waitFor(t, 2*time.Second, func() bool { return hasRouteVia(n, "far", remoteNode.ID) })
 }

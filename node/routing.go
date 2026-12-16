@@ -263,11 +263,12 @@ func (n *Node) createHandshakeFor(peerID string) protocol.Message {
 
 // buildHandshakeFor arma el handshake para un vecino y devuelve también el
 // contenido firmado, que identifica lo anunciado (sin timestamp ni firma).
-// A un vecino que habla "routes" no se le manda KnownPeers.
+// Solo lleva KnownPeers para un vecino viejo ya identificado: el handshake
+// inicial (peerID vacío) y los de vecinos que hablan "routes" van sin lista.
 func (n *Node) buildHandshakeFor(peerID string) (protocol.Message, string) {
 	knownPeers := []protocol.PeerInfo{}
 	n.mu.RLock()
-	if peerID == "" || !n.routeCapable[peerID] {
+	if peerID != "" && !n.routeCapable[peerID] {
 		entries := n.advertisementLocked(peerID)
 		if len(entries) > n.KnownPeersLimit {
 			entries = entries[:n.KnownPeersLimit]
@@ -372,6 +373,16 @@ func routeDiff(prev, next map[string]protocol.RouteEntry) []protocol.RouteEntry 
 	}
 	sort.Slice(diff, func(i, j int) bool { return diff[i].NodeID < diff[j].NodeID })
 	return diff
+}
+
+// markHandshakeSent registra como enviado el handshake actual para el peer sin
+// mandarlo: lo usa un vecino que ya nos identificó con el handshake inicial.
+// Así la próxima ronda solo le manda uno si cambia el nick.
+func (n *Node) markHandshakeSent(p *peer.Peer) {
+	_, content := n.buildHandshakeFor(p.ID)
+	n.hsMu.Lock()
+	n.hsLastSent[p.ID] = content
+	n.hsMu.Unlock()
 }
 
 // sendHandshakeTo envía siempre el handshake al peer y recuerda lo anunciado.

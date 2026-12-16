@@ -33,6 +33,10 @@ type Peer struct {
 	controlCount     int
 	windowStart      time.Time
 	mu               sync.Mutex
+	// Early guarda mensajes que llegaron antes de que el peer se identificara
+	// (por ejemplo un "routes" que ganó la carrera al handshake). Solo lo usa
+	// el handler, desde el goroutine de ReadLoop.
+	Early []protocol.Message
 }
 
 // IsControl indica si un tipo de mensaje es tráfico de control.

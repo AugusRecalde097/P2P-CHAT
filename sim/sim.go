@@ -302,8 +302,9 @@ func (s *network) connect(a, b int) error {
 		sn.conns = append(sn.conns, mc)
 		p := peer.NewPeer(mc, sn.n)
 		sn.n.ConfigurePeer(p)
+		// Como el nodo real: el handshake sale antes de empezar a leer.
+		p.Send(sn.n.CreateHandshake())
 		go p.ReadLoop()
-		go p.Send(sn.n.CreateHandshake())
 	}
 	return nil
 }

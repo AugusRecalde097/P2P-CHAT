@@ -13,6 +13,22 @@ type Message struct {
 	Payload   json.RawMessage `json:"payload"`
 	IV        string          `json:"iv,omitempty"`
 	Encrypted bool            `json:"encrypted,omitempty"`
+	// Caps anuncia capacidades opcionales del emisor (va en el handshake
+	// inicial). No es parte de la firma: los nodos viejos lo ignoran.
+	Caps []string `json:"caps,omitempty"`
+}
+
+// CapRoutes: el emisor entiende el mensaje "routes".
+const CapRoutes = "routes"
+
+// HasCap indica si el mensaje anuncia una capacidad.
+func (m Message) HasCap(name string) bool {
+	for _, c := range m.Caps {
+		if c == name {
+			return true
+		}
+	}
+	return false
 }
 
 type ChatPayload struct {

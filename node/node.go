@@ -245,10 +245,10 @@ func (n *Node) handleNewConnection(conn net.Conn) {
 
 	n.ConfigurePeer(p)
 
-	go p.ReadLoop()
-
-	// enviar handshake también en conexiones entrantes
+	// El handshake sale antes de empezar a leer: así es siempre lo primero que
+	// recibe el otro lado, antes que cualquier "routes" nuestro.
 	p.Send(n.CreateHandshake())
+	go p.ReadLoop()
 }
 
 func (n *Node) Connect(addr string) error {
@@ -259,9 +259,10 @@ func (n *Node) Connect(addr string) error {
 
 	p := peer.NewPeer(conn, n)
 	n.ConfigurePeer(p)
-	go p.ReadLoop()
 
+	// El handshake sale antes de empezar a leer (ver handleNewConnection).
 	p.Send(n.CreateHandshake())
+	go p.ReadLoop()
 
 	return nil
 }
@@ -485,6 +486,19 @@ func (n *Node) HandleMessage(p *peer.Peer, msg protocol.Message) {
 		p.SignPublicKey = payload.SignPublicKey
 		p.Identified = true
 
+		// Un vecino que anuncia "routes" no necesita KnownPeers: se marca antes
+		// de AddPeer para que ninguna ronda le mande la lista completa.
+		capable := msg.HasCap(protocol.CapRoutes)
+		if capable {
+			n.mu.Lock()
+			n.routeCapable[p.ID] = true
+			n.mu.Unlock()
+			// Ya nos identificó con nuestro handshake inicial y las rutas van
+			// por "routes": no hace falta un segundo handshake. Se marca antes
+			// de AddPeer para que la ronda que dispara no se lo mande.
+			n.markHandshakeSent(p)
+		}
+
 		// Derivar clave compartida desde la clave pública recibida
 		sharedKey, err := crypto.DeriveSharedSecret(n.PrivateKey, payload.PublicKey)
 		if err == nil {
@@ -499,13 +513,28 @@ func (n *Node) HandleMessage(p *peer.Peer, msg protocol.Message) {
 		n.mu.Unlock()
 		n.updateRoutesFromHandshake(p, payload)
 
-		n.sendHandshakeTo(p)
+		if !capable {
+			// Nodo viejo: necesita nuestra lista de peers en el handshake.
+			n.sendHandshakeTo(p)
+		}
 		// Anuncio inicial de rutas: un nodo viejo lo ignora; uno nuevo nos
 		// marca como capaces y deja de leer KnownPeers en los handshakes.
 		n.syncRoutesTo(p)
 
+		// Lo que llegó antes del handshake se procesa ahora, en orden.
+		early := p.Early
+		p.Early = nil
+		for _, m := range early {
+			n.HandleMessage(p, m)
+		}
+
 	case "routes":
 		if !p.Identified {
+			// Llegó antes del handshake: se aplica al identificar al peer.
+			// Perderlo dejaría incompleta la base de los deltas siguientes.
+			if len(p.Early) < maxEarlyMessages {
+				p.Early = append(p.Early, msg)
+			}
 			return
 		}
 		var payload protocol.RoutesPayload
@@ -581,6 +610,10 @@ func (n *Node) HandleMessage(p *peer.Peer, msg protocol.Message) {
 		n.Events <- Event{Type: "ack", Data: payload.MessageID}
 	}
 }
+
+// maxEarlyMessages limita cuántos "routes" se guardan de un peer que todavía
+// no mandó su handshake.
+const maxEarlyMessages = 8
 
 // DefaultTTL es la cantidad máxima de saltos de un mensaje.
 const DefaultTTL = 8
@@ -723,8 +756,14 @@ func (n *Node) UpdateNick(newNick string) {
 	n.Events <- Event{Type: "system", Data: "Nick actualizado a " + newNick}
 }
 
+// CreateHandshake arma el handshake inicial de una conexión. Todavía no se
+// sabe quién está del otro lado, así que va sin KnownPeers y anuncia que este
+// nodo entiende "routes". A un nodo viejo la lista le llega en el handshake
+// siguiente, después de identificarlo.
 func (n *Node) CreateHandshake() protocol.Message {
-	return n.createHandshakeFor("")
+	msg := n.createHandshakeFor("")
+	msg.Caps = []string{protocol.CapRoutes}
+	return msg
 }
 
 func (n *Node) CreateChatMessage(text string) protocol.Message {
