@@ -388,7 +388,7 @@ func (m *model) applyInputMode() {
 		if via == "" {
 			via = "?"
 		}
-		full = fmt.Sprintf("[DM -> %s vía %s] ↗ Salto a salto (≥2 hops) › ", peer.Nick, via)
+		full = fmt.Sprintf("[DM -> %s vía %s] ↗ Salto a salto (%s) › ", peer.Nick, via, hopsLong(peer))
 		short = "DM " + peer.Nick + " ↗ › "
 		placeholder = "Mensaje enrutado para " + peer.Nick + " (no es E2EE)…"
 		promptColor = colorRouted

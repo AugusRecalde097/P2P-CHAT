@@ -2,6 +2,7 @@ package node
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"sync"
 	"testing"
@@ -333,31 +334,25 @@ func TestBroadcastIsDeliveredOnceAcrossCycle(t *testing.T) {
 
 func TestAlternateRouteIsRetainedWhenAnotherNextHopDisconnects(t *testing.T) {
 	n := NewNode("node-local-routes", "Local")
-	peerOne := NewNode("node-peer-one", "One")
-	peerTwo := NewNode("node-peer-two", "Two")
-	oneLocal, oneRemote := connectTestPeers(t, n, peerOne)
-	twoLocal, twoRemote := connectTestPeers(t, n, peerTwo)
-	defer closeTestPeers(oneLocal, oneRemote, twoLocal, twoRemote)
+	closePipes := addPipePeers(n, "node-peer-one", "node-peer-two")
+	defer closePipes()
 
 	n.mu.Lock()
-	n.addRouteLocked("destination", peerOne.ID)
-	n.addRouteLocked("destination", peerTwo.ID)
-	n.knownPeers["destination"] = "Destination"
+	n.adverts["node-peer-one"] = map[string]advert{"destination": {Nick: "Destination", Hops: 1}}
+	n.adverts["node-peer-two"] = map[string]advert{"destination": {Nick: "Destination", Hops: 1}}
+	n.recomputeRoutesLocked()
 	n.mu.Unlock()
 
-	n.RemovePeer(peerOne.ID)
+	n.RemovePeer("node-peer-one")
 
 	n.mu.RLock()
-	nextHops := make(map[string]struct{}, len(n.routes["destination"]))
-	for nextHop := range n.routes["destination"] {
-		nextHops[nextHop] = struct{}{}
+	nextHops := make(map[string]int, len(n.routes["destination"]))
+	for nextHop, hops := range n.routes["destination"] {
+		nextHops[nextHop] = hops
 	}
 	n.mu.RUnlock()
-	if len(nextHops) != 1 {
-		t.Fatalf("expected alternate route to survive, got %v", nextHops)
-	}
-	if _, ok := nextHops[peerTwo.ID]; !ok {
-		t.Fatalf("expected route via peer-two to remain, got %v", nextHops)
+	if len(nextHops) != 1 || nextHops["node-peer-two"] != 2 {
+		t.Fatalf("expected only the 2-hop route via peer-two to remain, got %v", nextHops)
 	}
 }
 
@@ -395,8 +390,8 @@ func TestIncompleteHandshakeSnapshotDoesNotWithdrawRoutes(t *testing.T) {
 	n.KnownPeersLimit = 1
 	via := &peer.Peer{ID: "node-via", Nick: "Via"}
 	n.mu.Lock()
-	n.addRouteLocked("node-existing", via.ID)
-	n.knownPeers["node-existing"] = "Existing"
+	n.adverts[via.ID] = map[string]advert{"node-existing": {Nick: "Existing", Hops: legacyAdvertHops}}
+	n.recomputeRoutesLocked()
 	n.mu.Unlock()
 
 	n.updateRoutesFromHandshake(via, protocol.HandshakePayload{
@@ -455,9 +450,9 @@ func TestListPeersConnectReportsEncryptionAndNextHop(t *testing.T) {
 	via := &peer.Peer{ID: "node-via", Nick: "Via", SharedKey: []byte("0123456789abcdef0123456789abcdef")}
 	n.mu.Lock()
 	n.peers[via.ID] = via
-	n.addRouteLocked(via.ID, via.ID)
-	n.addRouteLocked("node-remote", via.ID)
-	n.addRouteLocked("node-remote", "node-gone") // not connected: must be ignored
+	n.routes[via.ID] = map[string]int{via.ID: 1}
+	// node-gone ofrece menos saltos pero no está conectado: se ignora.
+	n.routes["node-remote"] = map[string]int{via.ID: 3, "node-gone": 2}
 	n.knownPeers["node-remote"] = "Remote"
 	n.mu.Unlock()
 
@@ -468,11 +463,11 @@ func TestListPeersConnectReportsEncryptionAndNextHop(t *testing.T) {
 	for _, info := range infos {
 		switch info.ID {
 		case via.ID:
-			if !info.Connected || !info.Encrypted || info.NextHop != "" {
+			if !info.Connected || !info.Encrypted || info.NextHop != "" || info.Hops != 1 {
 				t.Fatalf("unexpected direct peer info: %+v", info)
 			}
 		case "node-remote":
-			if info.Connected || info.Encrypted || info.NextHop != via.ID || info.NextHopNick != "Via" {
+			if info.Connected || info.Encrypted || info.NextHop != via.ID || info.NextHopNick != "Via" || info.Hops != 3 {
 				t.Fatalf("unexpected indirect peer info: %+v", info)
 			}
 		default:
@@ -584,7 +579,7 @@ func (c *handshakeCounter) get() (int, protocol.HandshakePayload) {
 
 func TestHandshakeBroadcastIsThrottledAndDeduplicated(t *testing.T) {
 	n := NewNode("node-debounce", "Debounce")
-	n.HandshakeInterval = 100 * time.Millisecond
+	n.UpdateInterval = 100 * time.Millisecond
 
 	counters := map[string]*handshakeCounter{}
 	var conns []net.Conn
@@ -594,9 +589,9 @@ func TestHandshakeBroadcastIsThrottledAndDeduplicated(t *testing.T) {
 		counters[id] = &handshakeCounter{}
 		go counters[id].read(remote)
 		n.peers[id] = &peer.Peer{ID: id, Conn: local, Identified: true}
-		n.routes[id] = map[string]struct{}{id: {}}
 		n.knownPeers[id] = id
 	}
+	n.adverts["peer-source"] = map[string]advert{}
 	defer func() {
 		for _, c := range conns {
 			c.Close()
@@ -606,10 +601,10 @@ func TestHandshakeBroadcastIsThrottledAndDeduplicated(t *testing.T) {
 	// Cinco cambios seguidos, como los que dispara una ráfaga de handshakes.
 	for _, dest := range []string{"d1", "d2", "d3", "d4", "d5"} {
 		n.mu.Lock()
-		n.addRouteLocked(dest, "peer-source")
-		n.knownPeers[dest] = dest
+		n.adverts["peer-source"][dest] = advert{Nick: dest, Hops: 1}
+		n.recomputeRoutesLocked()
 		n.mu.Unlock()
-		n.scheduleHandshakeBroadcast()
+		n.scheduleRouteBroadcast()
 	}
 
 	listener := counters["peer-listener"]
@@ -627,42 +622,174 @@ func TestHandshakeBroadcastIsThrottledAndDeduplicated(t *testing.T) {
 	}
 
 	// Sin cambios no se vuelve a mandar nada.
-	n.scheduleHandshakeBroadcast()
+	n.scheduleRouteBroadcast()
 	time.Sleep(250 * time.Millisecond)
 	if again, _ := listener.get(); again != count {
 		t.Fatalf("expected no handshake when nothing changed, got %d after %d", again, count)
 	}
 }
 
-func TestRouteHoldDownIgnoresThenInstallsAdvertisedRoute(t *testing.T) {
-	n := NewNode("node-holddown", "Hold")
-	n.HandshakeInterval = 0
-	n.RouteHoldDown = 150 * time.Millisecond
+// addPipePeers conecta peers falsos por net.Pipe y descarta lo que reciben.
+func addPipePeers(n *Node, ids ...string) func() {
+	var conns []net.Conn
+	n.mu.Lock()
+	for _, id := range ids {
+		local, remote := net.Pipe()
+		conns = append(conns, local, remote)
+		go (&handshakeCounter{}).read(remote)
+		n.peers[id] = &peer.Peer{ID: id, Nick: id, Conn: local, Identified: true}
+		n.knownPeers[id] = id
+	}
+	n.recomputeRoutesLocked()
+	n.mu.Unlock()
+	return func() {
+		for _, c := range conns {
+			c.Close()
+		}
+	}
+}
 
-	local, remote := net.Pipe()
-	defer remote.Close()
-	go (&handshakeCounter{}).read(remote)
-	via := &peer.Peer{ID: "peer-via", Nick: "Via", Conn: local, Identified: true}
-	n.peers[via.ID] = via
-	n.routes[via.ID] = map[string]struct{}{via.ID: {}}
+func pipePeer(n *Node, id string) *peer.Peer {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	return n.peers[id]
+}
+
+func TestShortestRouteWinsOverLowestID(t *testing.T) {
+	n := NewNode("node-shortest", "Shortest")
+	closePipes := addPipePeers(n, "peer-a", "peer-b")
+	defer closePipes()
+
+	n.updateRoutesFromAdvert(pipePeer(n, "peer-a"), protocol.RoutesPayload{Routes: []protocol.RouteEntry{{NodeID: "dest", Nick: "Dest", Hops: 4}}})
+	n.updateRoutesFromAdvert(pipePeer(n, "peer-b"), protocol.RoutesPayload{Routes: []protocol.RouteEntry{{NodeID: "dest", Nick: "Dest", Hops: 1}}})
+
+	via, ok := n.routeForExcluding("dest", "")
+	if !ok || via != "peer-b" {
+		t.Fatalf("expected the 2-hop route via peer-b, got %q (ok=%v)", via, ok)
+	}
+	// Sin peer-b queda la ruta larga como alternativa.
+	if via, ok := n.routeForExcluding("dest", "peer-b"); !ok || via != "peer-a" {
+		t.Fatalf("expected the alternate via peer-a, got %q (ok=%v)", via, ok)
+	}
+	for _, info := range n.ListPeersConnect() {
+		if info.ID == "dest" && info.Hops != 2 {
+			t.Fatalf("expected dest at 2 hops, got %+v", info)
+		}
+	}
+}
+
+func TestRoutesBeyondMaxHopsAreDropped(t *testing.T) {
+	n := NewNode("node-maxhops", "Max")
+	closePipes := addPipePeers(n, "peer-a")
+	defer closePipes()
+
+	n.updateRoutesFromAdvert(pipePeer(n, "peer-a"), protocol.RoutesPayload{Routes: []protocol.RouteEntry{
+		{NodeID: "at-limit", Hops: MaxHops - 1},
+		{NodeID: "too-far", Hops: MaxHops},
+	}})
+
+	if !hasRouteVia(n, "at-limit", "peer-a") {
+		t.Fatalf("expected a route at exactly %d hops", MaxHops)
+	}
+	if hasRouteVia(n, "too-far", "peer-a") {
+		t.Fatalf("expected routes over %d hops to be dropped", MaxHops)
+	}
+}
+
+func TestAdvertisementAppliesSplitHorizon(t *testing.T) {
+	n := NewNode("node-split", "Split")
+	closePipes := addPipePeers(n, "peer-a", "peer-b")
+	defer closePipes()
 
 	n.mu.Lock()
-	n.holdDownLocked("node-dest")
+	n.adverts["peer-a"] = map[string]advert{"only-via-a": {Hops: 1}, "both": {Hops: 1}}
+	n.adverts["peer-b"] = map[string]advert{"both": {Hops: 3}}
+	n.recomputeRoutesLocked()
+	toA := n.advertisementLocked("peer-a")
+	toB := n.advertisementLocked("peer-b")
 	n.mu.Unlock()
 
-	n.updateRoutesFromHandshake(via, protocol.HandshakePayload{
-		NodeID:     via.ID,
-		KnownPeers: []protocol.PeerInfo{{NodeID: "node-dest", Nick: "Dest"}},
-	})
-	if hasRouteVia(n, "node-dest", via.ID) {
-		t.Fatal("expected the advertisement to be ignored during hold-down")
+	hops := func(entries []protocol.RouteEntry) map[string]int {
+		out := map[string]int{}
+		for _, e := range entries {
+			out[e.NodeID] = e.Hops
+		}
+		return out
+	}
+	a, b := hops(toA), hops(toB)
+	if _, ok := a["only-via-a"]; ok {
+		t.Fatalf("a route learned only from peer-a must not be advertised back to it: %v", a)
+	}
+	if a["both"] != 4 {
+		t.Fatalf("expected peer-a to get the alternate via peer-b (4 hops), got %v", a)
+	}
+	if _, ok := a["peer-a"]; ok {
+		t.Fatalf("a peer must not be advertised to itself: %v", a)
+	}
+	if b["only-via-a"] != 2 || b["both"] != 2 || b["peer-a"] != 1 {
+		t.Fatalf("unexpected advertisement to peer-b: %v", b)
+	}
+}
+
+func TestHandshakeOmitsKnownPeersForRouteCapablePeers(t *testing.T) {
+	n := NewNode("node-compat", "Compat")
+	closePipes := addPipePeers(n, "peer-old", "peer-new")
+	defer closePipes()
+
+	decode := func(msg protocol.Message) protocol.HandshakePayload {
+		var payload protocol.HandshakePayload
+		if err := json.Unmarshal(msg.Payload, &payload); err != nil {
+			t.Fatalf("decode handshake: %v", err)
+		}
+		return payload
+	}
+	if got := decode(n.createHandshakeFor("peer-old")).KnownPeers; len(got) != 1 {
+		t.Fatalf("expected a legacy peer to receive KnownPeers, got %v", got)
 	}
 
-	waitFor(t, 2*time.Second, func() bool { return hasRouteVia(n, "node-dest", via.ID) })
-	n.mu.RLock()
-	nick := n.knownPeers["node-dest"]
-	n.mu.RUnlock()
-	if nick != "Dest" {
-		t.Fatalf("expected the nick from the stored advertisement, got %q", nick)
+	n.updateRoutesFromAdvert(pipePeer(n, "peer-new"), protocol.RoutesPayload{})
+	if got := decode(n.createHandshakeFor("peer-new")).KnownPeers; len(got) != 0 {
+		t.Fatalf("expected no KnownPeers for a route-capable peer, got %v", got)
+	}
+	// Su KnownPeers ya no se usa: el anuncio "routes" manda.
+	n.updateRoutesFromHandshake(pipePeer(n, "peer-new"), protocol.HandshakePayload{
+		KnownPeers: []protocol.PeerInfo{{NodeID: "ghost", Nick: "Ghost"}},
+	})
+	if hasRouteVia(n, "ghost", "peer-new") {
+		t.Fatal("expected KnownPeers from a route-capable peer to be ignored")
+	}
+}
+
+func TestChainLearnsExactHopCountsUpToMaxHops(t *testing.T) {
+	const length = MaxHops + 2 // n0 … n9: n9 queda a 9 saltos de n0
+	nodes := make([]*Node, length)
+	for i := range nodes {
+		nodes[i] = NewNode(fmt.Sprintf("node-chain-%02d", i), fmt.Sprintf("C%d", i))
+	}
+	var peers []*peer.Peer
+	for i := 0; i+1 < length; i++ {
+		l, r := connectTestPeers(t, nodes[i], nodes[i+1])
+		peers = append(peers, l, r)
+	}
+	defer closeTestPeers(peers...)
+
+	first := nodes[0]
+	hopsTo := func(id string) int {
+		for _, info := range first.ListPeersConnect() {
+			if info.ID == id {
+				return info.Hops
+			}
+		}
+		return 0
+	}
+	waitFor(t, 5*time.Second, func() bool { return hopsTo(nodes[MaxHops].ID) == MaxHops })
+	for i := 1; i <= MaxHops; i++ {
+		if got := hopsTo(nodes[i].ID); got != i {
+			t.Fatalf("expected %s at %d hops, got %d", nodes[i].ID, i, got)
+		}
+	}
+	time.Sleep(300 * time.Millisecond)
+	if got := hopsTo(nodes[length-1].ID); got != 0 {
+		t.Fatalf("expected the node %d hops away to stay unknown, got %d hops", length-1, got)
 	}
 }

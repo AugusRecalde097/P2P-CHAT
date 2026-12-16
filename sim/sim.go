@@ -26,13 +26,11 @@ type Config struct {
 	Seed     int64
 	// RateLimit por peer en mensajes/RateWindow. 0 usa el valor del nodo (20/s).
 	RateLimit int
-	// ControlRateLimit por peer para handshakes. 0 usa el valor del nodo.
+	// ControlRateLimit por peer para handshakes y routes. 0 usa el valor del nodo.
 	ControlRateLimit int
-	// HandshakeInterval: mínimo entre rondas de handshakes. 0 usa el valor del
+	// UpdateInterval: mínimo entre rondas de anuncios de rutas. 0 usa el valor del
 	// nodo; un valor negativo los manda sin agrupar.
-	HandshakeInterval time.Duration
-	// RouteHoldDown de cada nodo. 0 usa el valor del nodo; negativo lo desactiva.
-	RouteHoldDown time.Duration
+	UpdateInterval time.Duration
 	// JoinInterval separa la creación de cada enlace durante el arranque.
 	JoinInterval time.Duration
 	// QuietPeriod: tiempo sin tráfico para considerar que la red se estabilizó.
@@ -103,8 +101,10 @@ type Phase struct {
 	RouteEvents   int64         `json:"route_events"`
 	MissingRoutes int           `json:"missing_routes"`
 	StaleRoutes   int           `json:"stale_routes"`
-	HotNode       string        `json:"hot_node"`
-	HotNodeBytes  int64         `json:"hot_node_bytes"`
+	// WrongHops: rutas cuya distancia no coincide con el camino mínimo (BFS).
+	WrongHops    int    `json:"wrong_hops"`
+	HotNode      string `json:"hot_node"`
+	HotNodeBytes int64  `json:"hot_node_bytes"`
 }
 
 // Probe es un mensaje directo enviado tras la convergencia.
@@ -207,16 +207,10 @@ func (s *network) addNode() int {
 		n.ControlRateLimit = s.cfg.ControlRateLimit
 	}
 	switch {
-	case s.cfg.HandshakeInterval < 0:
-		n.HandshakeInterval = 0
-	case s.cfg.HandshakeInterval > 0:
-		n.HandshakeInterval = s.cfg.HandshakeInterval
-	}
-	switch {
-	case s.cfg.RouteHoldDown < 0:
-		n.RouteHoldDown = 0
-	case s.cfg.RouteHoldDown > 0:
-		n.RouteHoldDown = s.cfg.RouteHoldDown
+	case s.cfg.UpdateInterval < 0:
+		n.UpdateInterval = 0
+	case s.cfg.UpdateInterval > 0:
+		n.UpdateInterval = s.cfg.UpdateInterval
 	}
 	sn := &simNode{idx: idx, n: n, alive: true}
 	s.nodes = append(s.nodes, sn)
@@ -354,6 +348,7 @@ func (s *network) settle(name string, changedAt time.Time, before Snapshot, rout
 		}
 	}
 	phase.MissingRoutes, phase.StaleRoutes = s.routeAccuracy()
+	phase.WrongHops = s.wrongHops()
 	phase.Traffic = s.meter.Snapshot().Sub(before)
 	phase.RouteEvents = s.track.routeEvents.Load() - routeEventsBefore
 	for idx, b := range phase.Traffic.NodeBytes {
@@ -371,6 +366,8 @@ func (s *network) syncLostEdges() {
 }
 
 // routeAccuracy compara lo que cada nodo cree alcanzable con la realidad.
+// Solo cuentan como faltantes los destinos a MaxHops saltos o menos: más lejos
+// un mensaje no llega por el TTL, así que no hace falta conocerlos.
 func (s *network) routeAccuracy() (missing, stale int) {
 	for _, sn := range s.nodes {
 		if !sn.alive {
@@ -384,7 +381,7 @@ func (s *network) routeAccuracy() (missing, stale int) {
 			}
 		}
 		for idx, d := range dist {
-			if idx != sn.idx && d > 0 && s.nodes[idx].alive && !known[idx] {
+			if idx != sn.idx && d > 0 && d <= node.MaxHops && s.nodes[idx].alive && !known[idx] {
 				missing++
 			}
 		}
@@ -395,6 +392,24 @@ func (s *network) routeAccuracy() (missing, stale int) {
 		}
 	}
 	return missing, stale
+}
+
+// wrongHops cuenta las rutas conocidas cuya distancia no es la mínima.
+func (s *network) wrongHops() int {
+	wrong := 0
+	for _, sn := range s.nodes {
+		if !sn.alive {
+			continue
+		}
+		dist := s.topo.BFS(sn.idx)
+		for _, info := range sn.n.ListPeersConnect() {
+			idx, ok := s.byID[info.ID]
+			if ok && dist[idx] > 0 && info.Hops != dist[idx] {
+				wrong++
+			}
+		}
+	}
+	return wrong
 }
 
 func (s *network) probePairs() [][2]int {

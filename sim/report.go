@@ -66,6 +66,15 @@ func (r *Report) Summary() ProbeSummary {
 	return s
 }
 
+// controlTraffic suma los mensajes y bytes de control (handshake y routes).
+func controlTraffic(t Snapshot) (msgs int64, bytes int64) {
+	for _, typ := range []string{"handshake", "routes"} {
+		msgs += int64(t.Messages[typ])
+		bytes += t.Bytes[typ]
+	}
+	return msgs, bytes
+}
+
 func sortDurations(d []time.Duration) { slices.Sort(d) }
 
 func humanBytes(b int64) string {
@@ -91,47 +100,41 @@ func (r *Report) Text() string {
 	if cfg.ControlRateLimit > 0 {
 		control = fmt.Sprintf("%d/s", cfg.ControlRateLimit)
 	}
-	debounce := "100ms (valor del nodo)"
+	interval := "100ms (valor del nodo)"
 	switch {
-	case cfg.HandshakeInterval < 0:
-		debounce = "sin agrupar"
-	case cfg.HandshakeInterval > 0:
-		debounce = cfg.HandshakeInterval.String()
-	}
-	holdDown := "1s (valor del nodo)"
-	switch {
-	case cfg.RouteHoldDown < 0:
-		holdDown = "desactivado"
-	case cfg.RouteHoldDown > 0:
-		holdDown = cfg.RouteHoldDown.String()
+	case cfg.UpdateInterval < 0:
+		interval = "sin agrupar"
+	case cfg.UpdateInterval > 0:
+		interval = cfg.UpdateInterval.String()
 	}
 	fmt.Fprintf(&b, "SIMULACIÓN P2P · %d nodos · topología %s · seed %d\n", r.Nodes, cfg.Topology, cfg.Seed)
 	fmt.Fprintf(&b, "Enlaces %d · grado medio %.1f · grado máx %d · diámetro %d saltos · TTL %d · rate limit %s\n",
 		r.Edges, r.AvgDegree, r.MaxDegree, r.Diameter, messageTTL, rate)
-	fmt.Fprintf(&b, "Handshakes: límite de control %s · como mucho una ronda cada %s · hold-down %s\n\n", control, debounce, holdDown)
+	fmt.Fprintf(&b, "Control (handshake + routes): límite %s por peer · como mucho una ronda cada %s\n\n", control, interval)
 
 	tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "FASE\tESTADO\tCONVERGENCIA*\tHANDSHAKES\tBYTES CONTROL\tBYTES/NODO\tENLACES CAÍDOS\tRUTAS FALTAN/FANTASMA\tEVENTOS UI\tNODO MÁS CARGADO")
+	fmt.Fprintln(tw, "FASE\tESTADO\tCONVERGENCIA*\tMSGS CONTROL\tBYTES CONTROL\tBYTES/NODO\tENLACES CAÍDOS\tRUTAS FALTAN/FANTASMA\tSALTOS ≠ ÓPTIMO\tEVENTOS UI\tNODO MÁS CARGADO")
 	for _, p := range r.Phases {
 		state := "convergió"
 		if !p.Converged {
 			state = "NO convergió"
 		}
-		hs := p.Traffic.Messages["handshake"]
-		ctrl := p.Traffic.Bytes["handshake"]
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\t%s\t%d\t%d / %d\t%d\t%s (%s)\n",
+		hs, ctrl := controlTraffic(p.Traffic)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\t%s\t%d\t%d / %d\t%d\t%d\t%s (%s)\n",
 			p.Name, state, p.Duration.Round(10*time.Millisecond), hs, humanBytes(ctrl),
 			humanBytes(ctrl/int64(max(1, r.Nodes))), p.Traffic.LostEdges,
-			p.MissingRoutes, p.StaleRoutes, p.RouteEvents, p.HotNode, humanBytes(p.HotNodeBytes))
+			p.MissingRoutes, p.StaleRoutes, p.WrongHops, p.RouteEvents, p.HotNode, humanBytes(p.HotNodeBytes))
 	}
 	tw.Flush()
 
 	b.WriteString("* tiempo desde el último cambio de topología hasta el último mensaje de control.\n")
+	fmt.Fprintf(&b, "Rutas faltantes: destinos a %d saltos o menos que el nodo no conoce.\n", messageTTL)
 	if len(r.Phases) > 0 {
 		boot := r.Phases[0].Traffic
-		if hs := boot.Messages["handshake"]; hs > 0 {
-			fmt.Fprintf(&b, "\nHandshake promedio: %s · %.1f handshakes por enlace en el arranque\n",
-				humanBytes(boot.Bytes["handshake"]/int64(hs)), float64(hs)/float64(max(1, r.Edges)))
+		if msgs, bytes := controlTraffic(boot); msgs > 0 {
+			fmt.Fprintf(&b, "\nMensaje de control promedio: %s · %.1f por enlace en el arranque (handshake %d, routes %d)\n",
+				humanBytes(bytes/int64(msgs)), float64(msgs)/float64(max(1, r.Edges)),
+				boot.Messages["handshake"], boot.Messages["routes"])
 		}
 	}
 

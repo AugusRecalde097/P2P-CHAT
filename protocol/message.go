@@ -36,3 +36,17 @@ type HandshakePayload struct {
 type AckPayload struct {
 	MessageID string `json:"message_id"`
 }
+
+// RouteEntry es un destino anunciado con su distancia en saltos desde quien
+// lo anuncia.
+type RouteEntry struct {
+	NodeID string `json:"node_id"`
+	Nick   string `json:"nick,omitempty"`
+	Hops   int    `json:"hops"`
+}
+
+// RoutesPayload es la tabla completa que un nodo anuncia a un vecino (mensaje
+// "routes"). Lo que no aparece se considera retirado.
+type RoutesPayload struct {
+	Routes []RouteEntry `json:"routes"`
+}

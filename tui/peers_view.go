@@ -220,7 +220,24 @@ func (m *model) peerLine(p node.PeerInfo) string {
 	case p.Connected && p.Encrypted:
 		line += " " + secureStyle.Render("🔒")
 	case !p.Connected:
-		line += " " + routedStyle.Render("≥2h")
+		line += " " + routedStyle.Render(hopsShort(p))
 	}
 	return line
+}
+
+// hopsShort es la distancia compacta de un peer indirecto ("3h"). Si el nodo
+// no la conoce, solo se sabe que está a 2 saltos o más.
+func hopsShort(p node.PeerInfo) string {
+	if p.Hops >= 2 {
+		return fmt.Sprintf("%dh", p.Hops)
+	}
+	return "≥2h"
+}
+
+// hopsLong es la distancia en palabras ("3 saltos").
+func hopsLong(p node.PeerInfo) string {
+	if p.Hops >= 2 {
+		return fmt.Sprintf("%d saltos", p.Hops)
+	}
+	return "≥2 saltos"
 }

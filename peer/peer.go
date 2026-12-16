@@ -25,7 +25,7 @@ type Peer struct {
 	PrivateKey    *ecdh.PrivateKey // clave privada ECDH
 	SignPublicKey string
 	// rate limiting: el chat y los ACK cuentan contra RateLimit; el tráfico de
-	// control (handshakes) tiene su propio presupuesto, ControlRateLimit.
+	// control (handshakes y anuncios de rutas) tiene su propio presupuesto, ControlRateLimit.
 	RateLimit        int
 	ControlRateLimit int
 	RateWindow       time.Duration
@@ -37,7 +37,7 @@ type Peer struct {
 
 // IsControl indica si un tipo de mensaje es tráfico de control.
 func IsControl(msgType string) bool {
-	return msgType == "handshake"
+	return msgType == "handshake" || msgType == "routes"
 }
 
 func NewPeer(conn net.Conn, h MessageHandler) *Peer {

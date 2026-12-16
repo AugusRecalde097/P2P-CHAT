@@ -15,9 +15,8 @@ go run ./cmd/p2p-sim -h                               # todas las opciones
 Para comparar configuraciones del nodo sin tocar el código:
 
 ```
--hs-interval 250ms   # mínimo entre rondas de handshakes (negativo = una ronda por cambio)
--control-rate 50     # límite de handshakes por peer y por segundo
--holddown -1ns       # desactiva el hold-down de rutas retiradas
+-update-interval 250ms  # mínimo entre rondas de anuncios (negativo = una ronda por cambio)
+-control-rate 50        # límite de mensajes de control (handshake + routes) por peer y por segundo
 ```
 
 ## Escenarios de referencia
@@ -39,6 +38,10 @@ Todos con 100 nodos, `-seed 1` y `-timeout 30s`:
 - `results/paso2-handshakes/`: handshakes agrupados (como mucho una ronda cada
   100 ms, sin repetir el mismo contenido al mismo vecino), límite de control
   aparte (50 handshakes/s por peer) y hold-down de 1 s para rutas retiradas.
+  Se generó con `-hs-interval` y `-holddown`, flags que ya no existen.
+- `results/paso3-distancias/`: vector de distancias. Mensaje `routes` con los
+  saltos a cada destino, se elige la ruta más corta, 8 saltos = infinito, split
+  horizon; sin hold-down.
 
 Para medir una mejora nueva, correr los cuatro escenarios con
 `-json results/<paso>/<escenario>.json > results/<paso>/<escenario>.txt` y comparar
@@ -49,7 +52,12 @@ contra `baseline/`.
 - **Transmisiones**: cuántas veces cruzó un enlace el mensaje. Si es igual al
   óptimo, viajó por un camino mínimo.
 - **Rutas faltan/fantasma**: destinos alcanzables que el nodo no conoce, y
-  destinos que cree alcanzables pero ya no lo son.
+  destinos que cree alcanzables pero ya no lo son. Desde el paso 3 solo cuentan
+  como faltantes los destinos a 8 saltos o menos (más lejos el TTL no deja
+  llegar); en el anillo, eso cambia la comparación con los pasos anteriores.
+- **Saltos ≠ óptimo** (desde el paso 3): rutas cuya distancia informada no
+  coincide con el camino mínimo real.
+- **Msgs/bytes de control**: handshakes más mensajes `routes`.
 - **Eventos UI**: eventos `peers` que el nodo envía a la interfaz; cada uno hace
   que la TUI recalcule la lista de peers.
 - Cada corrida es una sola muestra con una semilla: las diferencias chicas entre

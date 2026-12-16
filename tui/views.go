@@ -54,7 +54,7 @@ func (m *model) graphContent() string {
 			via = "?"
 		}
 		b.WriteString(routedStyle.Render("↗") + " " + name + dimStyle.Render(" · vía ") + textStyle.Render(via) +
-			dimStyle.Render(" · ≥2 saltos · ") + routedStyle.Render("cifrado salto a salto") + "\n")
+			dimStyle.Render(" · "+hopsLong(p)+" · ") + routedStyle.Render("cifrado salto a salto") + "\n")
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

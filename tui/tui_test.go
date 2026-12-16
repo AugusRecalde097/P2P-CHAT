@@ -278,7 +278,7 @@ func TestFocusTogglesBorderColor(t *testing.T) {
 func TestRoutedPeerPromptAndSidebar(t *testing.T) {
 	m, _ := newTestModel(t)
 	m.setPeers([]node.PeerInfo{
-		{ID: "peer-caro", Nick: "Caro", NextHop: "peer-bob", NextHopNick: "Bob"},
+		{ID: "peer-caro", Nick: "Caro", NextHop: "peer-bob", NextHopNick: "Bob", Hops: 3},
 		{ID: "peer-bob", Nick: "Bob", Connected: true, Encrypted: true},
 	})
 	m.resize(120, 30)
@@ -287,7 +287,7 @@ func TestRoutedPeerPromptAndSidebar(t *testing.T) {
 		t.Fatal("expected direct peers to be listed before indirect ones")
 	}
 	side := plain(strings.Join(m.renderPeerLines(30, 20), "\n"))
-	for _, want := range []string{"DIRECTOS (1)", "● Bob peer-b 🔒", "INDIRECTOS (1)", "↗ Caro peer-c ≥2h", "vía Bob"} {
+	for _, want := range []string{"DIRECTOS (1)", "● Bob peer-b 🔒", "INDIRECTOS (1)", "↗ Caro peer-c 3h", "vía Bob"} {
 		if !strings.Contains(side, want) {
 			t.Errorf("sidebar missing %q:\n%s", want, side)
 		}
@@ -298,7 +298,7 @@ func TestRoutedPeerPromptAndSidebar(t *testing.T) {
 	if mode, _ := m.currentInputMode(); mode != inputRouted {
 		t.Fatalf("expected routed input mode, got %d", mode)
 	}
-	if !strings.Contains(m.input.Prompt, "[DM -> Caro vía Bob] ↗ Salto a salto") {
+	if !strings.Contains(m.input.Prompt, "[DM -> Caro vía Bob] ↗ Salto a salto (3 saltos)") {
 		t.Fatalf("unexpected routed prompt %q", m.input.Prompt)
 	}
 	if m.inputBorderColor() != colorRouted {

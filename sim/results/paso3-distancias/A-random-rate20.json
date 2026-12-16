@@ -1,0 +1,578 @@
+{
+  "config": {
+    "Nodes": 100,
+    "Topology": "random",
+    "Degree": 4,
+    "Seed": 1,
+    "RateLimit": 0,
+    "ControlRateLimit": 0,
+    "UpdateInterval": 0,
+    "JoinInterval": 10000000,
+    "QuietPeriod": 1000000000,
+    "Timeout": 30000000000,
+    "ProbeTimeout": 3000000000,
+    "Pairs": [
+      [
+        3,
+        50
+      ]
+    ],
+    "RandomPairs": 30,
+    "Churn": true
+  },
+  "nodes": 100,
+  "edges": 200,
+  "avg_degree": 4,
+  "max_degree": 10,
+  "diameter": 7,
+  "phases": [
+    {
+      "name": "Arranque",
+      "converged": true,
+      "duration_ns": 321625700,
+      "traffic": {
+        "messages": {
+          "handshake": 824,
+          "routes": 5058
+        },
+        "bytes": {
+          "handshake": 1750499,
+          "routes": 17909962
+        },
+        "unexpected_closes": 0,
+        "lost_edges": 0
+      },
+      "route_events": 5250,
+      "missing_routes": 0,
+      "stale_routes": 0,
+      "wrong_hops": 0,
+      "hot_node": "n000",
+      "hot_node_bytes": 716493
+    },
+    {
+      "name": "Salida de n000",
+      "converged": true,
+      "duration_ns": 618236900,
+      "traffic": {
+        "messages": {
+          "routes": 1521
+        },
+        "bytes": {
+          "routes": 6408660
+        },
+        "unexpected_closes": 0,
+        "lost_edges": 0
+      },
+      "route_events": 1541,
+      "missing_routes": 0,
+      "stale_routes": 0,
+      "wrong_hops": 0,
+      "hot_node": "n015",
+      "hot_node_bytes": 206598
+    },
+    {
+      "name": "Entrada de n100",
+      "converged": true,
+      "duration_ns": 411341200,
+      "traffic": {
+        "messages": {
+          "handshake": 12,
+          "routes": 693
+        },
+        "bytes": {
+          "handshake": 34623,
+          "routes": 2922949
+        },
+        "unexpected_closes": 0,
+        "lost_edges": 0
+      },
+      "route_events": 697,
+      "missing_routes": 0,
+      "stale_routes": 0,
+      "wrong_hops": 0,
+      "hot_node": "n015",
+      "hot_node_bytes": 105600
+    }
+  ],
+  "probes": [
+    {
+      "from": 3,
+      "to": 50,
+      "optimal_hops": 1,
+      "delivered": true,
+      "acked": true,
+      "transmissions": 1,
+      "ack_transmissions": 1,
+      "latency_ns": 516100,
+      "path": [
+        "n003\u003en050"
+      ]
+    },
+    {
+      "from": 67,
+      "to": 14,
+      "optimal_hops": 4,
+      "delivered": true,
+      "acked": true,
+      "transmissions": 4,
+      "ack_transmissions": 4,
+      "latency_ns": 0,
+      "path": [
+        "n067\u003en008",
+        "n008\u003en004",
+        "n004\u003en003",
+        "n003\u003en014"
+      ]
+    },
+    {
+      "from": 58,
+      "to": 59,
+      "optimal_hops": 3,
+      "delivered": true,
+      "acked": true,
+      "transmissions": 3,
+      "ack_transmissions": 3,
+      "latency_ns": 0,
+      "path": [
+        "n058\u003en067",
+        "n067\u003en097",
+        "n097\u003en059"
+      ]
+    },
+    {
+      "from": 46,
+      "to": 23,
+      "optimal_hops": 5,
+      "delivered": true,
+      "acked": true,
+      "transmissions": 5,
+      "ack_transmissions": 5,
+      "latency_ns": 0,
+      "path": [
+        "n046\u003en007",
+        "n007\u003en057",
+        "n057\u003en029",
+        "n029\u003en021",
+        "n021\u003en023"
+      ]
+    },
+    {
+      "from": 24,
+      "to": 87,
+      "optimal_hops": 2,
+      "delivered": true,
+      "acked": true,
+      "transmissions": 2,
+      "ack_transmissions": 2,
+      "latency_ns": 0,
+      "path": [
+        "n024\u003en010",
+        "n010\u003en087"
+      ]
+    },
+    {
+      "from": 57,
+      "to": 74,
+      "optimal_hops": 3,
+      "delivered": true,
+      "acked": true,
+      "transmissions": 3,
+      "ack_transmissions": 3,
+      "latency_ns": 0,
+      "path": [
+        "n057\u003en029",
+        "n029\u003en056",
+        "n056\u003en074"
+      ]
+    },
+    {
+      "from": 39,
+      "to": 31,
+      "optimal_hops": 4,
+      "delivered": true,
+      "acked": true,
+      "transmissions": 4,
+      "ack_transmissions": 4,
+      "latency_ns": 0,
+      "path": [
+        "n039\u003en040",
+        "n040\u003en062",
+        "n062\u003en029",
+        "n029\u003en031"
+      ]
+    },
+    {
+      "from": 46,
+      "to": 83,
+      "optimal_hops": 3,
+      "delivered": true,
+      "acked": true,
+      "transmissions": 3,
+      "ack_transmissions": 3,
+      "latency_ns": 0,
+      "path": [
+        "n046\u003en007",
+        "n007\u003en012",
+        "n012\u003en083"
+      ]
+    },
+    {
+      "from": 28,
+      "to": 16,
+      "optimal_hops": 3,
+      "delivered": true,
+      "acked": true,
+      "transmissions": 3,
+      "ack_transmissions": 3,
+      "latency_ns": 0,
+      "path": [
+        "n028\u003en020",
+        "n020\u003en032",
+        "n032\u003en016"
+      ]
+    },
+    {
+      "from": 26,
+      "to": 77,
+      "optimal_hops": 4,
+      "delivered": true,
+      "acked": true,
+      "transmissions": 4,
+      "ack_transmissions": 4,
+      "latency_ns": 0,
+      "path": [
+        "n026\u003en007",
+        "n007\u003en096",
+        "n096\u003en086",
+        "n086\u003en077"
+      ]
+    },
+    {
+      "from": 12,
+      "to": 36,
+      "optimal_hops": 5,
+      "delivered": true,
+      "acked": true,
+      "transmissions": 5,
+      "ack_transmissions": 5,
+      "latency_ns": 0,
+      "path": [
+        "n012\u003en007",
+        "n007\u003en003",
+        "n003\u003en004",
+        "n004\u003en008",
+        "n008\u003en036"
+      ]
+    },
+    {
+      "from": 51,
+      "to": 5,
+      "optimal_hops": 4,
+      "delivered": true,
+      "acked": true,
+      "transmissions": 4,
+      "ack_transmissions": 4,
+      "latency_ns": 0,
+      "path": [
+        "n051\u003en081",
+        "n081\u003en002",
+        "n002\u003en001",
+        "n001\u003en005"
+      ]
+    },
+    {
+      "from": 62,
+      "to": 89,
+      "optimal_hops": 4,
+      "delivered": true,
+      "acked": true,
+      "transmissions": 4,
+      "ack_transmissions": 4,
+      "latency_ns": 0,
+      "path": [
+        "n062\u003en029",
+        "n029\u003en056",
+        "n056\u003en077",
+        "n077\u003en089"
+      ]
+    },
+    {
+      "from": 98,
+      "to": 87,
+      "optimal_hops": 4,
+      "delivered": true,
+      "acked": true,
+      "transmissions": 4,
+      "ack_transmissions": 4,
+      "latency_ns": 0,
+      "path": [
+        "n098\u003en032",
+        "n032\u003en016",
+        "n016\u003en010",
+        "n010\u003en087"
+      ]
+    },
+    {
+      "from": 30,
+      "to": 9,
+      "optimal_hops": 4,
+      "delivered": true,
+      "acked": true,
+      "transmissions": 4,
+      "ack_transmissions": 4,
+      "latency_ns": 0,
+      "path": [
+        "n030\u003en015",
+        "n015\u003en019",
+        "n019\u003en086",
+        "n086\u003en009"
+      ]
+    },
+    {
+      "from": 28,
+      "to": 59,
+      "optimal_hops": 2,
+      "delivered": true,
+      "acked": true,
+      "transmissions": 2,
+      "ack_transmissions": 2,
+      "latency_ns": 0,
+      "path": [
+        "n028\u003en020",
+        "n020\u003en059"
+      ]
+    },
+    {
+      "from": 61,
+      "to": 2,
+      "optimal_hops": 3,
+      "delivered": true,
+      "acked": true,
+      "transmissions": 3,
+      "ack_transmissions": 3,
+      "latency_ns": 0,
+      "path": [
+        "n061\u003en004",
+        "n004\u003en003",
+        "n003\u003en002"
+      ]
+    },
+    {
+      "from": 18,
+      "to": 45,
+      "optimal_hops": 4,
+      "delivered": true,
+      "acked": true,
+      "transmissions": 4,
+      "ack_transmissions": 4,
+      "latency_ns": 0,
+      "path": [
+        "n018\u003en051",
+        "n051\u003en081",
+        "n081\u003en053",
+        "n053\u003en045"
+      ]
+    },
+    {
+      "from": 71,
+      "to": 53,
+      "optimal_hops": 4,
+      "delivered": true,
+      "acked": true,
+      "transmissions": 4,
+      "ack_transmissions": 4,
+      "latency_ns": 0,
+      "path": [
+        "n071\u003en015",
+        "n015\u003en051",
+        "n051\u003en081",
+        "n081\u003en053"
+      ]
+    },
+    {
+      "from": 40,
+      "to": 20,
+      "optimal_hops": 3,
+      "delivered": true,
+      "acked": true,
+      "transmissions": 3,
+      "ack_transmissions": 3,
+      "latency_ns": 0,
+      "path": [
+        "n040\u003en004",
+        "n004\u003en048",
+        "n048\u003en020"
+      ]
+    },
+    {
+      "from": 81,
+      "to": 5,
+      "optimal_hops": 3,
+      "delivered": true,
+      "acked": true,
+      "transmissions": 3,
+      "ack_transmissions": 3,
+      "latency_ns": 0,
+      "path": [
+        "n081\u003en002",
+        "n002\u003en001",
+        "n001\u003en005"
+      ]
+    },
+    {
+      "from": 76,
+      "to": 9,
+      "optimal_hops": 3,
+      "delivered": true,
+      "acked": true,
+      "transmissions": 3,
+      "ack_transmissions": 3,
+      "latency_ns": 0,
+      "path": [
+        "n076\u003en040",
+        "n040\u003en004",
+        "n004\u003en009"
+      ]
+    },
+    {
+      "from": 66,
+      "to": 56,
+      "optimal_hops": 4,
+      "delivered": true,
+      "acked": true,
+      "transmissions": 4,
+      "ack_transmissions": 4,
+      "latency_ns": 0,
+      "path": [
+        "n066\u003en000",
+        "n000\u003en006",
+        "n006\u003en074",
+        "n074\u003en056"
+      ]
+    },
+    {
+      "from": 95,
+      "to": 80,
+      "optimal_hops": 4,
+      "delivered": true,
+      "acked": true,
+      "transmissions": 4,
+      "ack_transmissions": 4,
+      "latency_ns": 0,
+      "path": [
+        "n095\u003en074",
+        "n074\u003en006",
+        "n006\u003en020",
+        "n020\u003en080"
+      ]
+    },
+    {
+      "from": 34,
+      "to": 77,
+      "optimal_hops": 4,
+      "delivered": true,
+      "acked": true,
+      "transmissions": 4,
+      "ack_transmissions": 4,
+      "latency_ns": 0,
+      "path": [
+        "n034\u003en062",
+        "n062\u003en029",
+        "n029\u003en056",
+        "n056\u003en077"
+      ]
+    },
+    {
+      "from": 67,
+      "to": 78,
+      "optimal_hops": 3,
+      "delivered": true,
+      "acked": true,
+      "transmissions": 3,
+      "ack_transmissions": 3,
+      "latency_ns": 505700,
+      "path": [
+        "n067\u003en008",
+        "n008\u003en043",
+        "n043\u003en078"
+      ]
+    },
+    {
+      "from": 75,
+      "to": 93,
+      "optimal_hops": 3,
+      "delivered": true,
+      "acked": true,
+      "transmissions": 3,
+      "ack_transmissions": 3,
+      "latency_ns": 0,
+      "path": [
+        "n075\u003en072",
+        "n072\u003en000",
+        "n000\u003en093"
+      ]
+    },
+    {
+      "from": 80,
+      "to": 8,
+      "optimal_hops": 3,
+      "delivered": true,
+      "acked": true,
+      "transmissions": 3,
+      "ack_transmissions": 3,
+      "latency_ns": 0,
+      "path": [
+        "n080\u003en020",
+        "n020\u003en028",
+        "n028\u003en008"
+      ]
+    },
+    {
+      "from": 31,
+      "to": 65,
+      "optimal_hops": 5,
+      "delivered": true,
+      "acked": true,
+      "transmissions": 5,
+      "ack_transmissions": 5,
+      "latency_ns": 503900,
+      "path": [
+        "n031\u003en021",
+        "n021\u003en023",
+        "n023\u003en042",
+        "n042\u003en010",
+        "n010\u003en065"
+      ]
+    },
+    {
+      "from": 58,
+      "to": 84,
+      "optimal_hops": 5,
+      "delivered": true,
+      "acked": true,
+      "transmissions": 5,
+      "ack_transmissions": 5,
+      "latency_ns": 502500,
+      "path": [
+        "n058\u003en067",
+        "n067\u003en034",
+        "n034\u003en062",
+        "n062\u003en047",
+        "n047\u003en084"
+      ]
+    },
+    {
+      "from": 42,
+      "to": 23,
+      "optimal_hops": 1,
+      "delivered": true,
+      "acked": true,
+      "transmissions": 1,
+      "ack_transmissions": 1,
+      "latency_ns": 0,
+      "path": [
+        "n042\u003en023"
+      ]
+    }
+  ]
+}
