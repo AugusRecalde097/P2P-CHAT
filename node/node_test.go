@@ -793,3 +793,109 @@ func TestChainLearnsExactHopCountsUpToMaxHops(t *testing.T) {
 		t.Fatalf("expected the node %d hops away to stay unknown, got %d hops", length-1, got)
 	}
 }
+
+func TestRoutesDeltaUpdatesAndWithdraws(t *testing.T) {
+	n := NewNode("node-delta-in", "DeltaIn")
+	closePipes := addPipePeers(n, "peer-a")
+	defer closePipes()
+	from := pipePeer(n, "peer-a")
+
+	n.updateRoutesFromAdvert(from, protocol.RoutesPayload{Routes: []protocol.RouteEntry{
+		{NodeID: "keep", Hops: 1}, {NodeID: "change", Hops: 1}, {NodeID: "drop", Hops: 1},
+	}})
+	n.updateRoutesFromAdvert(from, protocol.RoutesPayload{Delta: true, Routes: []protocol.RouteEntry{
+		{NodeID: "change", Hops: 3},
+		{NodeID: "drop", Hops: MaxHops},
+		{NodeID: "new", Hops: 2},
+	}})
+
+	n.mu.RLock()
+	got := map[string]int{}
+	for dest, vias := range n.routes {
+		got[dest] = vias["peer-a"]
+	}
+	n.mu.RUnlock()
+	want := map[string]int{"peer-a": 1, "keep": 2, "change": 4, "new": 3}
+	if len(got) != len(want) {
+		t.Fatalf("routes = %v, want %v", got, want)
+	}
+	for dest, hops := range want {
+		if got[dest] != hops {
+			t.Fatalf("routes = %v, want %v", got, want)
+		}
+	}
+
+	// Una tabla completa reemplaza todo lo anterior.
+	n.updateRoutesFromAdvert(from, protocol.RoutesPayload{Routes: []protocol.RouteEntry{{NodeID: "only", Hops: 1}}})
+	if hasRouteVia(n, "keep", "peer-a") || !hasRouteVia(n, "only", "peer-a") {
+		t.Fatal("expected a full table to replace the previous advertisement")
+	}
+}
+
+func TestSyncRoutesSendsFullThenOnlyChanges(t *testing.T) {
+	n := NewNode("node-delta-out", "DeltaOut")
+	closePipes := addPipePeers(n, "peer-source")
+	defer closePipes()
+
+	local, remote := net.Pipe()
+	defer remote.Close()
+	received := make(chan protocol.RoutesPayload, 10)
+	go func() {
+		dec := json.NewDecoder(remote)
+		for {
+			var msg protocol.Message
+			if dec.Decode(&msg) != nil {
+				return
+			}
+			if msg.Type == "routes" {
+				var payload protocol.RoutesPayload
+				_ = json.Unmarshal(msg.Payload, &payload)
+				received <- payload
+			}
+		}
+	}()
+	listener := &peer.Peer{ID: "peer-listener", Conn: local, Identified: true}
+
+	setAdverts := func(ads map[string]advert) {
+		n.mu.Lock()
+		n.adverts["peer-source"] = ads
+		n.recomputeRoutesLocked()
+		n.mu.Unlock()
+	}
+	next := func() protocol.RoutesPayload {
+		select {
+		case p := <-received:
+			return p
+		case <-time.After(2 * time.Second):
+			t.Fatal("expected a routes message")
+			return protocol.RoutesPayload{}
+		}
+	}
+
+	setAdverts(map[string]advert{"d1": {Hops: 1}, "d2": {Hops: 1}, "d3": {Hops: 1}})
+	go n.syncRoutesTo(listener)
+	if first := next(); first.Delta || len(first.Routes) != 4 { // d1..d3 + peer-source
+		t.Fatalf("expected the first message to be the full table, got %+v", first)
+	}
+
+	setAdverts(map[string]advert{"d1": {Hops: 1}, "d2": {Hops: 2}, "d3": {Hops: 1}})
+	go n.syncRoutesTo(listener)
+	delta := next()
+	if !delta.Delta || len(delta.Routes) != 1 || delta.Routes[0].NodeID != "d2" || delta.Routes[0].Hops != 3 {
+		t.Fatalf("expected a delta with only d2 at 3 hops, got %+v", delta)
+	}
+
+	setAdverts(map[string]advert{"d1": {Hops: 1}, "d2": {Hops: 2}})
+	go n.syncRoutesTo(listener)
+	withdrawal := next()
+	if !withdrawal.Delta || len(withdrawal.Routes) != 1 || withdrawal.Routes[0].NodeID != "d3" || withdrawal.Routes[0].Hops != MaxHops {
+		t.Fatalf("expected a delta withdrawing d3, got %+v", withdrawal)
+	}
+
+	go n.syncRoutesTo(listener)
+	select {
+	case p := <-received:
+		t.Fatalf("expected nothing when the table did not change, got %+v", p)
+	case <-time.After(200 * time.Millisecond):
+	}
+}

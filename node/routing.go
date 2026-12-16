@@ -17,6 +17,7 @@ package node
 import (
 	"encoding/json"
 	"sort"
+	"sync"
 	"time"
 
 	"p2p-chat/crypto"
@@ -31,6 +32,14 @@ const MaxHops = DefaultTTL
 // legacyAdvertHops es la distancia que se asume para un destino anunciado por
 // un nodo viejo, que no informa distancias.
 const legacyAdvertHops = 1
+
+// routeSync es lo último que se le anunció a un vecino por "routes". El mutex
+// ordena los envíos a ese vecino: cada delta se calcula y se manda contra lo
+// que realmente recibió antes.
+type routeSync struct {
+	mu   sync.Mutex
+	last map[string]protocol.RouteEntry // nil = todavía no se le mandó nada
+}
 
 // advert es un destino tal como lo anunció un vecino.
 type advert struct {
@@ -176,23 +185,30 @@ func (n *Node) advertisementLocked(to string) []protocol.RouteEntry {
 	return entries
 }
 
-// updateRoutesFromAdvert procesa un mensaje "routes": reemplaza lo que el
-// vecino había anunciado y recalcula la tabla.
+// updateRoutesFromAdvert procesa un mensaje "routes": una tabla completa
+// reemplaza lo que el vecino había anunciado; un delta se aplica encima.
 func (n *Node) updateRoutesFromAdvert(from *peer.Peer, payload protocol.RoutesPayload) {
 	n.mu.Lock()
 	firstAdvert := !n.routeCapable[from.ID]
 	n.routeCapable[from.ID] = true
-	ads := make(map[string]advert, len(payload.Routes))
+	ads := n.adverts[from.ID]
+	if ads == nil || !payload.Delta {
+		ads = make(map[string]advert, len(payload.Routes))
+		n.adverts[from.ID] = ads
+	}
 	for _, e := range payload.Routes {
-		if e.NodeID == "" || e.NodeID == n.ID || e.NodeID == from.ID || e.Hops < 1 || e.Hops >= MaxHops {
+		if e.NodeID == "" || e.NodeID == n.ID || e.NodeID == from.ID {
 			continue
 		}
-		if len(ads) >= n.RoutesLimit {
-			break
+		if e.Hops < 1 || e.Hops >= MaxHops {
+			delete(ads, e.NodeID) // retirado (en una tabla completa, ignorado)
+			continue
+		}
+		if _, known := ads[e.NodeID]; !known && len(ads) >= n.RoutesLimit {
+			continue
 		}
 		ads[e.NodeID] = advert{Nick: e.Nick, Hops: e.Hops}
 	}
-	n.adverts[from.ID] = ads
 	changed := n.recomputeRoutesLocked()
 	n.mu.Unlock()
 
@@ -288,22 +304,74 @@ func (n *Node) buildHandshakeFor(peerID string) (protocol.Message, string) {
 	}, string(signData)
 }
 
-// buildRoutesFor arma el mensaje "routes" para un vecino y devuelve también su
-// contenido, para no repetir anuncios iguales.
-func (n *Node) buildRoutesFor(peerID string) (protocol.Message, string) {
+func (n *Node) routeSyncFor(peerID string) *routeSync {
+	n.hsMu.Lock()
+	defer n.hsMu.Unlock()
+	rs := n.rtSync[peerID]
+	if rs == nil {
+		rs = &routeSync{}
+		n.rtSync[peerID] = rs
+	}
+	return rs
+}
+
+// syncRoutesTo le manda a un vecino lo que cambió en su anuncio desde el
+// último envío: la tabla completa la primera vez y después solo el delta. Si
+// no cambió nada no manda nada; si el delta no es más chico que la tabla,
+// manda la tabla.
+func (n *Node) syncRoutesTo(p *peer.Peer) {
+	rs := n.routeSyncFor(p.ID)
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+
 	n.mu.RLock()
-	entries := n.advertisementLocked(peerID)
+	entries := n.advertisementLocked(p.ID)
 	nick := n.Nick
 	n.mu.RUnlock()
 
-	payload, _ := json.Marshal(protocol.RoutesPayload{Routes: entries})
-	return protocol.Message{
+	current := make(map[string]protocol.RouteEntry, len(entries))
+	for _, e := range entries {
+		current[e.NodeID] = e
+	}
+
+	payload := protocol.RoutesPayload{Routes: entries}
+	if rs.last != nil {
+		diff := routeDiff(rs.last, current)
+		if len(diff) == 0 {
+			return
+		}
+		if len(diff) < len(entries) {
+			payload = protocol.RoutesPayload{Delta: true, Routes: diff}
+		}
+	}
+	rs.last = current
+
+	data, _ := json.Marshal(payload)
+	p.Send(protocol.Message{
 		Type:      "routes",
 		FromID:    n.ID,
 		FromNick:  nick,
 		Timestamp: time.Now().Unix(),
-		Payload:   payload,
-	}, string(payload)
+		Payload:   data,
+	})
+}
+
+// routeDiff devuelve lo que cambió de prev a next: destinos nuevos o con otra
+// distancia o nick, y los retirados con distancia infinita (MaxHops).
+func routeDiff(prev, next map[string]protocol.RouteEntry) []protocol.RouteEntry {
+	var diff []protocol.RouteEntry
+	for id, e := range next {
+		if old, ok := prev[id]; !ok || old != e {
+			diff = append(diff, e)
+		}
+	}
+	for id, old := range prev {
+		if _, ok := next[id]; !ok {
+			diff = append(diff, protocol.RouteEntry{NodeID: id, Nick: old.Nick, Hops: MaxHops})
+		}
+	}
+	sort.Slice(diff, func(i, j int) bool { return diff[i].NodeID < diff[j].NodeID })
+	return diff
 }
 
 // sendHandshakeTo envía siempre el handshake al peer y recuerda lo anunciado.
@@ -311,15 +379,6 @@ func (n *Node) sendHandshakeTo(p *peer.Peer) {
 	msg, content := n.buildHandshakeFor(p.ID)
 	n.hsMu.Lock()
 	n.hsLastSent[p.ID] = content
-	n.hsMu.Unlock()
-	p.Send(msg)
-}
-
-// sendRoutesTo envía siempre la tabla al peer y recuerda lo anunciado.
-func (n *Node) sendRoutesTo(p *peer.Peer) {
-	msg, content := n.buildRoutesFor(p.ID)
-	n.hsMu.Lock()
-	n.rtLastSent[p.ID] = content
 	n.hsMu.Unlock()
 	p.Send(msg)
 }
@@ -351,8 +410,8 @@ func (n *Node) scheduleRouteBroadcast() {
 }
 
 // flushRouteUpdates manda a cada vecino lo que cambió desde el último envío:
-// el handshake (nick y, a vecinos viejos, KnownPeers) y la tabla "routes" a
-// los que la entienden. Lo que no cambió no se repite.
+// el handshake (nick y, a vecinos viejos, KnownPeers) y el delta de "routes" a
+// los que lo entienden. Lo que no cambió no se repite.
 func (n *Node) flushRouteUpdates() {
 	n.mu.RLock()
 	peers := make([]*peer.Peer, 0, len(n.peers))
@@ -365,33 +424,18 @@ func (n *Node) flushRouteUpdates() {
 
 	for _, p := range peers {
 		hsMsg, hsContent := n.buildHandshakeFor(p.ID)
-		var rtMsg protocol.Message
-		var rtContent string
-		if capable[p.ID] {
-			rtMsg, rtContent = n.buildRoutesFor(p.ID)
-		}
-
 		n.hsMu.Lock()
 		sendHs := n.hsLastSent[p.ID] != hsContent
 		if sendHs {
 			n.hsLastSent[p.ID] = hsContent
 		}
-		sendRt := capable[p.ID] && n.rtLastSent[p.ID] != rtContent
-		if sendRt {
-			n.rtLastSent[p.ID] = rtContent
-		}
 		n.hsMu.Unlock()
 
-		if !sendHs && !sendRt {
-			continue
+		if sendHs {
+			go p.Send(hsMsg)
 		}
-		go func(p *peer.Peer) {
-			if sendHs {
-				p.Send(hsMsg)
-			}
-			if sendRt {
-				p.Send(rtMsg)
-			}
-		}(p)
+		if capable[p.ID] {
+			go n.syncRoutesTo(p)
+		}
 	}
 }

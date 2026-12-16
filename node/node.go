@@ -147,8 +147,8 @@ type Node struct {
 	hsMu        sync.Mutex
 	hsTimer     *time.Timer
 	hsLastFlush time.Time
-	hsLastSent  map[string]string // peerID -> contenido firmado del último handshake enviado
-	rtLastSent  map[string]string // peerID -> contenido del último "routes" enviado
+	hsLastSent  map[string]string     // peerID -> contenido firmado del último handshake enviado
+	rtSync      map[string]*routeSync // peerID -> lo último que se le anunció por "routes"
 }
 
 func shortID(id string) string {
@@ -195,7 +195,7 @@ func newNodeWithKeys(id, nick string, privKey *ecdh.PrivateKey, signPub ed25519.
 		adverts:          make(map[string]map[string]advert),
 		routeCapable:     make(map[string]bool),
 		hsLastSent:       make(map[string]string),
-		rtLastSent:       make(map[string]string),
+		rtSync:           make(map[string]*routeSync),
 	}
 }
 
@@ -356,7 +356,7 @@ func (n *Node) RemovePeer(id string) {
 	if ok {
 		n.hsMu.Lock()
 		delete(n.hsLastSent, id)
-		delete(n.rtLastSent, id)
+		delete(n.rtSync, id)
 		n.hsMu.Unlock()
 		n.Events <- Event{Type: "peers"}
 		n.scheduleRouteBroadcast()
@@ -462,7 +462,7 @@ func (n *Node) HandleMessage(p *peer.Peer, msg protocol.Message) {
 		n.sendHandshakeTo(p)
 		// Anuncio inicial de rutas: un nodo viejo lo ignora; uno nuevo nos
 		// marca como capaces y deja de leer KnownPeers en los handshakes.
-		n.sendRoutesTo(p)
+		n.syncRoutesTo(p)
 
 	case "routes":
 		if !p.Identified {

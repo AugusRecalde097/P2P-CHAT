@@ -45,8 +45,11 @@ type RouteEntry struct {
 	Hops   int    `json:"hops"`
 }
 
-// RoutesPayload es la tabla completa que un nodo anuncia a un vecino (mensaje
-// "routes"). Lo que no aparece se considera retirado.
+// RoutesPayload es lo que un nodo anuncia a un vecino (mensaje "routes").
+// Sin Delta es la tabla completa y lo que no aparece se considera retirado.
+// Con Delta trae solo los cambios desde el anuncio anterior por la misma
+// conexión; un destino con Hops mayor o igual al máximo (8) se retira.
 type RoutesPayload struct {
+	Delta  bool         `json:"delta,omitempty"`
 	Routes []RouteEntry `json:"routes"`
 }
