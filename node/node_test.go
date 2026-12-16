@@ -1,6 +1,7 @@
 package node
 
 import (
+	"encoding/json"
 	"net"
 	"sync"
 	"testing"
@@ -476,6 +477,75 @@ func TestListPeersConnectReportsEncryptionAndNextHop(t *testing.T) {
 			}
 		default:
 			t.Fatalf("unexpected peer %+v", info)
+		}
+	}
+}
+
+func TestRoutedMessageRespectsTTL(t *testing.T) {
+	alice := NewNode("node-alice-ttl", "Alice")
+	bob := NewNode("node-bob-ttl", "Bob")
+	carol := NewNode("node-carol-ttl", "Carol")
+
+	abLeft, abRight := connectTestPeers(t, alice, bob)
+	bcLeft, bcRight := connectTestPeers(t, bob, carol)
+	defer closeTestPeers(abLeft, abRight, bcLeft, bcRight)
+	waitFor(t, 2*time.Second, func() bool { return hasRouteVia(alice, carol.ID, bob.ID) })
+
+	received := func(id string) bool {
+		for _, msg := range carol.History() {
+			if msg.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Alice → Bob → Carol son 2 saltos: con TTL 1 Bob no debe reenviarlo.
+	expired := alice.CreateChatMessage("sin TTL suficiente")
+	expired.TTL = 1
+	expired.ToID = stringPtr(carol.ID)
+	alice.SendTo(carol.ID, expired)
+
+	// Con TTL 2 alcanza justo.
+	enough := alice.CreateChatMessage("TTL justo")
+	enough.TTL = 2
+	enough.ToID = stringPtr(carol.ID)
+	alice.SendTo(carol.ID, enough)
+
+	waitFor(t, 2*time.Second, func() bool { return received(enough.ID) })
+	time.Sleep(100 * time.Millisecond) // margen para un reenvío tardío del expirado
+	if received(expired.ID) {
+		t.Fatal("expected a message with TTL 1 not to cross two hops")
+	}
+}
+
+func TestFloodForwardingDecrementsTTLOncePerHop(t *testing.T) {
+	n := NewNode("node-flood", "Flood")
+	var readers []net.Conn
+	for _, id := range []string{"peer-a", "peer-b", "peer-c"} {
+		local, remote := net.Pipe()
+		readers = append(readers, remote)
+		n.peers[id] = &peer.Peer{ID: id, Conn: local, Identified: true}
+	}
+	defer func() {
+		for _, c := range readers {
+			c.Close()
+		}
+	}()
+
+	msg := n.CreateChatMessage("sin ruta conocida")
+	msg.TTL = 5
+	msg.ToID = stringPtr("node-unknown")
+	n.forwardMessage(msg, "")
+
+	for i, c := range readers {
+		c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var got protocol.Message
+		if err := json.NewDecoder(c).Decode(&got); err != nil {
+			t.Fatalf("peer %d did not receive the flooded message: %v", i, err)
+		}
+		if got.TTL != 4 {
+			t.Fatalf("peer %d received TTL %d, want 4 for every neighbor", i, got.TTL)
 		}
 	}
 }

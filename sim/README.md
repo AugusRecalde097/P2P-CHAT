@@ -1,0 +1,47 @@
+# Simulador de red P2P
+
+Levanta nodos reales (paquete `node`) conectados por TCP local y mide el protocolo
+tal cual está: tráfico de control, convergencia de rutas, enlaces caídos, entrega
+de mensajes directos y saltos reales contra el camino mínimo (BFS).
+
+```
+go run ./cmd/p2p-sim                                  # 100 nodos, random grado 4, envío n003 → n050
+go run ./cmd/p2p-sim -topology ring -rate 1000        # anillo: peor caso para el TTL
+go run ./cmd/p2p-sim -topology star                   # estrella: peor caso de carga en un nodo
+go run ./cmd/p2p-sim -pairs 3:50,10:80 -json out.json # pares propios y salida JSON
+go run ./cmd/p2p-sim -h                               # todas las opciones
+```
+
+## Escenarios de referencia
+
+Todos con 100 nodos, `-seed 1` y `-timeout 30s`:
+
+| Archivo | Comando |
+|---|---|
+| `A-random-rate20` | `-topology random` (rate limit real del nodo: 20 msg/s) |
+| `B-random-rate1000` | `-topology random -rate 1000` (aísla el efecto del rate limit) |
+| `C-ring` | `-topology ring -rate 1000` |
+| `D-star` | `-topology star` |
+
+## Resultados guardados
+
+- `baseline/`: protocolo original, antes de cualquier mejora.
+- `results/paso1-ttl/`: después de arreglar el TTL (no se reinicia al reenviar y
+  se decrementa una vez por salto en la inundación).
+
+Para medir una mejora nueva, correr los cuatro escenarios con
+`-json results/<paso>/<escenario>.json > results/<paso>/<escenario>.txt` y comparar
+contra `baseline/`.
+
+## Cómo leer los números
+
+- **Transmisiones**: cuántas veces cruzó un enlace el mensaje. Si es igual al
+  óptimo, viajó por un camino mínimo.
+- **Rutas faltan/fantasma**: destinos alcanzables que el nodo no conoce, y
+  destinos que cree alcanzables pero ya no lo son.
+- **Eventos UI**: eventos `peers` que el nodo envía a la interfaz; cada uno hace
+  que la TUI recalcule la lista de peers.
+- Cada corrida es una sola muestra con una semilla: las diferencias chicas entre
+  corridas son ruido (el orden de los mapas en Go y los tiempos de red varían).
+- Las latencias en localhost no son representativas, y en Windows la resolución
+  del reloj puede mostrar `0s`.

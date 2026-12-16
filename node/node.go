@@ -515,7 +515,15 @@ func (n *Node) HandleMessage(p *peer.Peer, msg protocol.Message) {
 	}
 }
 
+// DefaultTTL es la cantidad máxima de saltos de un mensaje.
+const DefaultTTL = 8
+
+// SendTo envía un mensaje originado en este nodo. Si no trae TTL (como los ACK)
+// se usa DefaultTTL; el TTL solo se asigna en el origen, nunca al reenviar.
 func (n *Node) SendTo(id string, msg protocol.Message) {
+	if msg.TTL == 0 {
+		msg.TTL = DefaultTTL
+	}
 	n.sendToExcluding(id, msg, "")
 }
 
@@ -523,10 +531,6 @@ func (n *Node) sendToExcluding(id string, msg protocol.Message, excludeID string
 	routeID, ok := n.routeForExcluding(id, excludeID)
 	if !ok {
 		return
-	}
-
-	if msg.TTL == 0 {
-		msg.TTL = 8
 	}
 
 	n.mu.RLock()
@@ -579,14 +583,16 @@ func (n *Node) routeForExcluding(destID, excludeID string) (string, bool) {
 	return nextHops[0], true
 }
 
+// forwardMessage reenvía un mensaje ajeno. El TTL se decrementa una sola vez
+// por salto; si llegaría a 0 se descarta, porque el siguiente nodo lo tiraría.
 func (n *Node) forwardMessage(msg protocol.Message, excludeID string) {
+	msg.TTL--
 	if msg.TTL <= 0 {
 		return
 	}
 
 	if msg.ToID != nil {
 		if _, ok := n.routeForExcluding(*msg.ToID, excludeID); ok {
-			msg.TTL--
 			n.sendToExcluding(*msg.ToID, msg, excludeID)
 			return
 		}
@@ -597,7 +603,6 @@ func (n *Node) forwardMessage(msg protocol.Message, excludeID string) {
 		if id == excludeID {
 			continue
 		}
-		msg.TTL--
 		n.sendMessageToPeer(p, msg)
 	}
 	n.mu.RUnlock()
@@ -759,7 +764,7 @@ func (n *Node) CreateChatMessage(text string) protocol.Message {
 		FromID:    n.ID,
 		FromNick:  n.Nick,
 		Timestamp: time.Now().Unix(),
-		TTL:       8,
+		TTL:       DefaultTTL,
 		Payload:   payload,
 	}
 }

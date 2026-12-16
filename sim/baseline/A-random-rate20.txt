@@ -1,0 +1,30 @@
+SIMULACIÓN P2P · 100 nodos · topología random · seed 1
+Enlaces 200 · grado medio 4.0 · grado máx 10 · diámetro 7 saltos · TTL 8 · rate limit 20 msg/s por peer (valor del nodo)
+
+FASE             ESTADO        CONVERGENCIA*  HANDSHAKES  BYTES CONTROL  BYTES/NODO  ENLACES CAÍDOS  RUTAS FALTAN/FANTASMA  EVENTOS UI  NODO MÁS CARGADO
+Arranque         NO convergió  30.01s         4877        4.3 MB         44.1 KB     155             12 / 36                4025        n029 (248.4 KB)
+Salida de n057   NO convergió  30s            15          8.3 KB         84 B        0               0 / 36                 23          n002 (1.8 KB)
+Entrada de n100  NO convergió  30.02s         209         247.4 KB       2.5 KB      0               0 / 36                 166         n085 (30.1 KB)
+* tiempo desde el último cambio de topología hasta el último mensaje de control.
+
+Handshake promedio: 926 B · 24.4 handshakes por enlace en el arranque
+
+ENVÍOS DIRECTOS (después del arranque)
+ORIGEN → DESTINO  ÓPTIMO  TRANSMISIONES  ENTREGADO  ACK  LATENCIA
+n003 → n050       1       1              sí         sí   990µs
+n067 → n014       -1      0              NO         NO   -
+n058 → n059       3       3              sí         sí   0s
+n046 → n023       -1      0              NO         NO   -
+n024 → n087       -1      0              NO         NO   -
+n057 → n074       -1      0              NO         NO   -
+n039 → n031       -1      0              NO         NO   -
+n046 → n083       -1      0              NO         NO   -
+n028 → n016       -1      0              NO         NO   -
+n026 → n077       -1      0              NO         NO   -
+Recorrido n003 → n050: n003>n050
+… y 21 envíos más
+
+Resumen: entregados 3/31 (10%) · ACK 3/31 · por camino mínimo 3/3
+Transmisiones promedio 3.67 vs óptimo 3.67 (estiramiento 1.00x) · latencia p50 0s · p95 990µs · máx 990µs
+
+(simulación completa en 1m36.28s)
