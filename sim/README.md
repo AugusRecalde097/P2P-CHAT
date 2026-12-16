@@ -45,6 +45,8 @@ Todos con 100 nodos, `-seed 1` y `-timeout 30s`:
 - `results/paso4-deltas/`: el primer `routes` a cada vecino lleva la tabla
   completa y los siguientes solo los cambios (`"delta": true`; un destino
   retirado viaja con 8 saltos).
+- `results/paso5-eventos-ui/`: los eventos `peers` a la interfaz se agrupan:
+  como mucho uno cada 100 ms por nodo (el primero sale enseguida).
 
 Para medir una mejora nueva, correr los cuatro escenarios con
 `-json results/<paso>/<escenario>.json > results/<paso>/<escenario>.txt` y comparar

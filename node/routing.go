@@ -222,7 +222,7 @@ func (n *Node) updateRoutesFromAdvert(from *peer.Peer, payload protocol.RoutesPa
 		n.hsMu.Unlock()
 	}
 	if changed {
-		n.Events <- Event{Type: "peers"}
+		n.notifyPeersChanged()
 		n.scheduleRouteBroadcast()
 	}
 }
@@ -251,7 +251,7 @@ func (n *Node) updateRoutesFromHandshake(fromPeer *peer.Peer, payload protocol.H
 	n.mu.Unlock()
 
 	if changed {
-		n.Events <- Event{Type: "peers"}
+		n.notifyPeersChanged()
 		n.scheduleRouteBroadcast()
 	}
 }

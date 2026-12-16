@@ -140,9 +140,17 @@ type Node struct {
 	// sale enseguida; los que llegan dentro del intervalo se agrupan en la
 	// ronda siguiente. 0 = sin límite, una ronda por cambio.
 	UpdateInterval time.Duration
+	// PeerEventInterval es el tiempo mínimo entre dos eventos "peers" a la
+	// interfaz. El primer cambio avisa enseguida; los que llegan dentro del
+	// intervalo salen juntos en un solo evento. 0 = un evento por cambio.
+	PeerEventInterval time.Duration
 
 	adverts      map[string]map[string]advert // peerID -> destino -> lo último que anunció
 	routeCapable map[string]bool              // vecinos que hablan el mensaje "routes"
+
+	evMu     sync.Mutex
+	evTimer  *time.Timer
+	evLastAt time.Time
 
 	hsMu        sync.Mutex
 	hsTimer     *time.Timer
@@ -172,30 +180,31 @@ func NewNode(id, nick string) *Node {
 
 func newNodeWithKeys(id, nick string, privKey *ecdh.PrivateKey, signPub ed25519.PublicKey, signPriv ed25519.PrivateKey) *Node {
 	return &Node{
-		ID:               id,
-		Nick:             nick,
-		PrivateKey:       privKey,
-		PublicKey:        hex.EncodeToString(privKey.PublicKey().Bytes()),
-		SignPrivateKey:   signPriv,
-		SignPublicKey:    base64.StdEncoding.EncodeToString(signPub),
-		peers:            make(map[string]*peer.Peer),
-		Events:           make(chan Event, 20),
-		seenMessages:     NewLRUCache(1024),
-		pendingMessages:  make(map[string]bool),
-		routes:           make(map[string]map[string]int),
-		knownPeers:       make(map[string]string),
-		history:          make([]protocol.Message, 0),
-		MaxPeers:         50,
-		MessageRateLimit: 20,
-		ControlRateLimit: 50,
-		RateWindow:       time.Second,
-		KnownPeersLimit:  100,
-		RoutesLimit:      500,
-		UpdateInterval:   100 * time.Millisecond,
-		adverts:          make(map[string]map[string]advert),
-		routeCapable:     make(map[string]bool),
-		hsLastSent:       make(map[string]string),
-		rtSync:           make(map[string]*routeSync),
+		ID:                id,
+		Nick:              nick,
+		PrivateKey:        privKey,
+		PublicKey:         hex.EncodeToString(privKey.PublicKey().Bytes()),
+		SignPrivateKey:    signPriv,
+		SignPublicKey:     base64.StdEncoding.EncodeToString(signPub),
+		peers:             make(map[string]*peer.Peer),
+		Events:            make(chan Event, 20),
+		seenMessages:      NewLRUCache(1024),
+		pendingMessages:   make(map[string]bool),
+		routes:            make(map[string]map[string]int),
+		knownPeers:        make(map[string]string),
+		history:           make([]protocol.Message, 0),
+		MaxPeers:          50,
+		MessageRateLimit:  20,
+		ControlRateLimit:  50,
+		RateWindow:        time.Second,
+		KnownPeersLimit:   100,
+		RoutesLimit:       500,
+		UpdateInterval:    100 * time.Millisecond,
+		PeerEventInterval: 100 * time.Millisecond,
+		adverts:           make(map[string]map[string]advert),
+		routeCapable:      make(map[string]bool),
+		hsLastSent:        make(map[string]string),
+		rtSync:            make(map[string]*routeSync),
 	}
 }
 
@@ -358,13 +367,44 @@ func (n *Node) RemovePeer(id string) {
 		delete(n.hsLastSent, id)
 		delete(n.rtSync, id)
 		n.hsMu.Unlock()
-		n.Events <- Event{Type: "peers"}
+		n.notifyPeersChanged()
 		n.scheduleRouteBroadcast()
 	}
 
 	if ok && p != nil && p.Nick != "" {
 		n.Events <- Event{Type: "system", Data: p.Nick + " desconectado"}
 	}
+}
+
+// notifyPeersChanged avisa a la interfaz que cambió la lista de peers. Si el
+// último aviso fue hace más de PeerEventInterval, avisa ya; si no, programa un
+// único aviso al cumplirse el intervalo. La interfaz lee la lista al procesar
+// el evento, así que siempre muestra el último estado.
+func (n *Node) notifyPeersChanged() {
+	if n.PeerEventInterval <= 0 {
+		n.Events <- Event{Type: "peers"}
+		return
+	}
+	n.evMu.Lock()
+	if n.evTimer != nil {
+		n.evMu.Unlock()
+		return // ya hay un aviso pendiente que cubre este cambio
+	}
+	wait := n.PeerEventInterval - time.Since(n.evLastAt)
+	if wait <= 0 {
+		n.evLastAt = time.Now()
+		n.evMu.Unlock()
+		n.Events <- Event{Type: "peers"}
+		return
+	}
+	n.evTimer = time.AfterFunc(wait, func() {
+		n.evMu.Lock()
+		n.evTimer = nil
+		n.evLastAt = time.Now()
+		n.evMu.Unlock()
+		n.Events <- Event{Type: "peers"}
+	})
+	n.evMu.Unlock()
 }
 
 func (n *Node) Broadcast(msg protocol.Message, excludeID string) {

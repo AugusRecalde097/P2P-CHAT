@@ -899,3 +899,46 @@ func TestSyncRoutesSendsFullThenOnlyChanges(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 	}
 }
+
+func TestPeerEventsAreCoalesced(t *testing.T) {
+	n := NewNode("node-events", "Events")
+	n.PeerEventInterval = 100 * time.Millisecond
+
+	var mu sync.Mutex
+	count := 0
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		for {
+			select {
+			case ev := <-n.Events:
+				if ev.Type == "peers" {
+					mu.Lock()
+					count++
+					mu.Unlock()
+				}
+			case <-stop:
+				return
+			}
+		}
+	}()
+	get := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return count
+	}
+
+	// Una ráfaga de 50 cambios: el primero avisa ya y el resto sale junto.
+	for i := 0; i < 50; i++ {
+		n.notifyPeersChanged()
+	}
+	waitFor(t, time.Second, func() bool { return get() >= 1 })
+	time.Sleep(300 * time.Millisecond)
+	if got := get(); got != 2 {
+		t.Fatalf("expected the burst to produce 2 events, got %d", got)
+	}
+
+	// Pasado el intervalo, un cambio aislado avisa enseguida.
+	n.notifyPeersChanged()
+	waitFor(t, 50*time.Millisecond, func() bool { return get() == 3 })
+}
