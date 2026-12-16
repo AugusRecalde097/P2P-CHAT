@@ -549,3 +549,120 @@ func TestFloodForwardingDecrementsTTLOncePerHop(t *testing.T) {
 		}
 	}
 }
+
+// handshakeCounter lee handshakes de un extremo de pipe y los cuenta.
+type handshakeCounter struct {
+	mu   sync.Mutex
+	last protocol.HandshakePayload
+	n    int
+}
+
+func (c *handshakeCounter) read(conn net.Conn) {
+	dec := json.NewDecoder(conn)
+	for {
+		var msg protocol.Message
+		if err := dec.Decode(&msg); err != nil {
+			return
+		}
+		if msg.Type != "handshake" {
+			continue
+		}
+		var payload protocol.HandshakePayload
+		_ = json.Unmarshal(msg.Payload, &payload)
+		c.mu.Lock()
+		c.n++
+		c.last = payload
+		c.mu.Unlock()
+	}
+}
+
+func (c *handshakeCounter) get() (int, protocol.HandshakePayload) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.n, c.last
+}
+
+func TestHandshakeBroadcastIsThrottledAndDeduplicated(t *testing.T) {
+	n := NewNode("node-debounce", "Debounce")
+	n.HandshakeInterval = 100 * time.Millisecond
+
+	counters := map[string]*handshakeCounter{}
+	var conns []net.Conn
+	for _, id := range []string{"peer-listener", "peer-source"} {
+		local, remote := net.Pipe()
+		conns = append(conns, local, remote)
+		counters[id] = &handshakeCounter{}
+		go counters[id].read(remote)
+		n.peers[id] = &peer.Peer{ID: id, Conn: local, Identified: true}
+		n.routes[id] = map[string]struct{}{id: {}}
+		n.knownPeers[id] = id
+	}
+	defer func() {
+		for _, c := range conns {
+			c.Close()
+		}
+	}()
+
+	// Cinco cambios seguidos, como los que dispara una ráfaga de handshakes.
+	for _, dest := range []string{"d1", "d2", "d3", "d4", "d5"} {
+		n.mu.Lock()
+		n.addRouteLocked(dest, "peer-source")
+		n.knownPeers[dest] = dest
+		n.mu.Unlock()
+		n.scheduleHandshakeBroadcast()
+	}
+
+	listener := counters["peer-listener"]
+	waitFor(t, 2*time.Second, func() bool { count, _ := listener.get(); return count > 0 })
+	time.Sleep(250 * time.Millisecond)
+	// El primer cambio sale enseguida y los otros cuatro juntos en la ronda
+	// siguiente: como mucho 2 handshakes, el último con todo.
+	count, last := listener.get()
+	if count < 1 || count > 2 {
+		t.Fatalf("expected the burst to produce at most 2 handshakes, got %d", count)
+	}
+	// 5 destinos + peer-source; split horizon no aplica porque la ruta no usa al oyente.
+	if len(last.KnownPeers) != 6 {
+		t.Fatalf("expected the single handshake to carry all 6 routes, got %d", len(last.KnownPeers))
+	}
+
+	// Sin cambios no se vuelve a mandar nada.
+	n.scheduleHandshakeBroadcast()
+	time.Sleep(250 * time.Millisecond)
+	if again, _ := listener.get(); again != count {
+		t.Fatalf("expected no handshake when nothing changed, got %d after %d", again, count)
+	}
+}
+
+func TestRouteHoldDownIgnoresThenInstallsAdvertisedRoute(t *testing.T) {
+	n := NewNode("node-holddown", "Hold")
+	n.HandshakeInterval = 0
+	n.RouteHoldDown = 150 * time.Millisecond
+
+	local, remote := net.Pipe()
+	defer remote.Close()
+	go (&handshakeCounter{}).read(remote)
+	via := &peer.Peer{ID: "peer-via", Nick: "Via", Conn: local, Identified: true}
+	n.peers[via.ID] = via
+	n.routes[via.ID] = map[string]struct{}{via.ID: {}}
+
+	n.mu.Lock()
+	n.holdDownLocked("node-dest")
+	n.mu.Unlock()
+
+	n.updateRoutesFromHandshake(via, protocol.HandshakePayload{
+		NodeID:     via.ID,
+		KnownPeers: []protocol.PeerInfo{{NodeID: "node-dest", Nick: "Dest"}},
+	})
+	if hasRouteVia(n, "node-dest", via.ID) {
+		t.Fatal("expected the advertisement to be ignored during hold-down")
+	}
+
+	waitFor(t, 2*time.Second, func() bool { return hasRouteVia(n, "node-dest", via.ID) })
+	n.mu.RLock()
+	nick := n.knownPeers["node-dest"]
+	n.mu.RUnlock()
+	if nick != "Dest" {
+		t.Fatalf("expected the nick from the stored advertisement, got %q", nick)
+	}
+}

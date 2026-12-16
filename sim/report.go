@@ -87,9 +87,28 @@ func (r *Report) Text() string {
 	if cfg.RateLimit > 0 {
 		rate = fmt.Sprintf("%d msg/s por peer", cfg.RateLimit)
 	}
+	control := "50/s (valor del nodo)"
+	if cfg.ControlRateLimit > 0 {
+		control = fmt.Sprintf("%d/s", cfg.ControlRateLimit)
+	}
+	debounce := "100ms (valor del nodo)"
+	switch {
+	case cfg.HandshakeInterval < 0:
+		debounce = "sin agrupar"
+	case cfg.HandshakeInterval > 0:
+		debounce = cfg.HandshakeInterval.String()
+	}
+	holdDown := "1s (valor del nodo)"
+	switch {
+	case cfg.RouteHoldDown < 0:
+		holdDown = "desactivado"
+	case cfg.RouteHoldDown > 0:
+		holdDown = cfg.RouteHoldDown.String()
+	}
 	fmt.Fprintf(&b, "SIMULACIÓN P2P · %d nodos · topología %s · seed %d\n", r.Nodes, cfg.Topology, cfg.Seed)
-	fmt.Fprintf(&b, "Enlaces %d · grado medio %.1f · grado máx %d · diámetro %d saltos · TTL %d · rate limit %s\n\n",
+	fmt.Fprintf(&b, "Enlaces %d · grado medio %.1f · grado máx %d · diámetro %d saltos · TTL %d · rate limit %s\n",
 		r.Edges, r.AvgDegree, r.MaxDegree, r.Diameter, messageTTL, rate)
+	fmt.Fprintf(&b, "Handshakes: límite de control %s · como mucho una ronda cada %s · hold-down %s\n\n", control, debounce, holdDown)
 
 	tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "FASE\tESTADO\tCONVERGENCIA*\tHANDSHAKES\tBYTES CONTROL\tBYTES/NODO\tENLACES CAÍDOS\tRUTAS FALTAN/FANTASMA\tEVENTOS UI\tNODO MÁS CARGADO")

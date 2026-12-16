@@ -1,0 +1,32 @@
+SIMULACIÓN P2P · 100 nodos · topología ring · seed 1
+Enlaces 100 · grado medio 2.0 · grado máx 2 · diámetro 50 saltos · TTL 8 · rate limit 1000 msg/s por peer
+Handshakes: límite de control 50/s (valor del nodo) · como mucho una ronda cada 100ms (valor del nodo) · hold-down 1s (valor del nodo)
+
+FASE             ESTADO     CONVERGENCIA*  HANDSHAKES  BYTES CONTROL  BYTES/NODO  ENLACES CAÍDOS  RUTAS FALTAN/FANTASMA  EVENTOS UI  NODO MÁS CARGADO
+Arranque         convergió  8.74s          9063        17.7 MB        181.2 KB    0               0 / 0                  8664        n001 (206.4 KB)
+Salida de n000   convergió  130ms          196         394.6 KB       3.9 KB      0               0 / 0                  198         n035 (4.1 KB)
+Entrada de n100  convergió  230ms          235         714.0 KB       7.1 KB      0               0 / 0                  226         n100 (19.0 KB)
+* tiempo desde el último cambio de topología hasta el último mensaje de control.
+
+Handshake promedio: 2.0 KB · 90.6 handshakes por enlace en el arranque
+
+ENVÍOS DIRECTOS (después del arranque)
+ORIGEN → DESTINO  ÓPTIMO  TRANSMISIONES  ENTREGADO  ACK  LATENCIA
+n003 → n050       47      8              NO         NO   -
+n081 → n087       6       8              NO         NO   -
+n047 → n059       12      8              NO         NO   -
+n081 → n018       37      8              NO         NO   -
+n025 → n040       15      8              NO         NO   -
+n056 → n000       44      8              NO         NO   -
+n094 → n011       17      8              NO         NO   -
+n062 → n089       27      8              NO         NO   -
+n028 → n074       46      8              NO         NO   -
+n011 → n045       34      8              NO         NO   -
+Recorrido n003 → n050: n003>n002 n002>n001 n001>n000 n000>n099 n099>n098 n098>n097 n097>n096 n096>n095
+… y 20 envíos más
+
+Resumen: entregados 4/30 (13%) · ACK 2/30 · por camino mínimo 4/4
+Transmisiones promedio 4.50 vs óptimo 4.50 (estiramiento 1.00x) · latencia p50 550µs · p95 640µs · máx 640µs
+Pares con camino óptimo mayor al TTL (8): 25 · entregados igual: 0
+
+(simulación completa en 17.313s)

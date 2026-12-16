@@ -26,6 +26,13 @@ type Config struct {
 	Seed     int64
 	// RateLimit por peer en mensajes/RateWindow. 0 usa el valor del nodo (20/s).
 	RateLimit int
+	// ControlRateLimit por peer para handshakes. 0 usa el valor del nodo.
+	ControlRateLimit int
+	// HandshakeInterval: mínimo entre rondas de handshakes. 0 usa el valor del
+	// nodo; un valor negativo los manda sin agrupar.
+	HandshakeInterval time.Duration
+	// RouteHoldDown de cada nodo. 0 usa el valor del nodo; negativo lo desactiva.
+	RouteHoldDown time.Duration
 	// JoinInterval separa la creación de cada enlace durante el arranque.
 	JoinInterval time.Duration
 	// QuietPeriod: tiempo sin tráfico para considerar que la red se estabilizó.
@@ -193,6 +200,24 @@ func (s *network) addNode() int {
 		s.topo.AddNode()
 	}
 	n := node.NewNode(nodeName(idx), nodeName(idx))
+	if s.cfg.RateLimit > 0 {
+		n.MessageRateLimit = s.cfg.RateLimit
+	}
+	if s.cfg.ControlRateLimit > 0 {
+		n.ControlRateLimit = s.cfg.ControlRateLimit
+	}
+	switch {
+	case s.cfg.HandshakeInterval < 0:
+		n.HandshakeInterval = 0
+	case s.cfg.HandshakeInterval > 0:
+		n.HandshakeInterval = s.cfg.HandshakeInterval
+	}
+	switch {
+	case s.cfg.RouteHoldDown < 0:
+		n.RouteHoldDown = 0
+	case s.cfg.RouteHoldDown > 0:
+		n.RouteHoldDown = s.cfg.RouteHoldDown
+	}
 	sn := &simNode{idx: idx, n: n, alive: true}
 	s.nodes = append(s.nodes, sn)
 	s.byID[n.ID] = idx
@@ -282,11 +307,7 @@ func (s *network) connect(a, b int) error {
 		mc := s.meter.Wrap(side.raw, side.owner, side.other)
 		sn.conns = append(sn.conns, mc)
 		p := peer.NewPeer(mc, sn.n)
-		p.RateLimit = sn.n.MessageRateLimit
-		if s.cfg.RateLimit > 0 {
-			p.RateLimit = s.cfg.RateLimit
-		}
-		p.RateWindow = sn.n.RateWindow
+		sn.n.ConfigurePeer(p)
 		go p.ReadLoop()
 		go p.Send(sn.n.CreateHandshake())
 	}

@@ -12,6 +12,14 @@ go run ./cmd/p2p-sim -pairs 3:50,10:80 -json out.json # pares propios y salida J
 go run ./cmd/p2p-sim -h                               # todas las opciones
 ```
 
+Para comparar configuraciones del nodo sin tocar el código:
+
+```
+-hs-interval 250ms   # mínimo entre rondas de handshakes (negativo = una ronda por cambio)
+-control-rate 50     # límite de handshakes por peer y por segundo
+-holddown -1ns       # desactiva el hold-down de rutas retiradas
+```
+
 ## Escenarios de referencia
 
 Todos con 100 nodos, `-seed 1` y `-timeout 30s`:
@@ -28,6 +36,9 @@ Todos con 100 nodos, `-seed 1` y `-timeout 30s`:
 - `baseline/`: protocolo original, antes de cualquier mejora.
 - `results/paso1-ttl/`: después de arreglar el TTL (no se reinicia al reenviar y
   se decrementa una vez por salto en la inundación).
+- `results/paso2-handshakes/`: handshakes agrupados (como mucho una ronda cada
+  100 ms, sin repetir el mismo contenido al mismo vecino), límite de control
+  aparte (50 handshakes/s por peer) y hold-down de 1 s para rutas retiradas.
 
 Para medir una mejora nueva, correr los cuatro escenarios con
 `-json results/<paso>/<escenario>.json > results/<paso>/<escenario>.txt` y comparar

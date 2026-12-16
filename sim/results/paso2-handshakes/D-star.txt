@@ -1,0 +1,31 @@
+SIMULACIÓN P2P · 100 nodos · topología star · seed 1
+Enlaces 99 · grado medio 2.0 · grado máx 99 · diámetro 2 saltos · TTL 8 · rate limit 20 msg/s por peer (valor del nodo)
+Handshakes: límite de control 50/s (valor del nodo) · como mucho una ronda cada 100ms (valor del nodo) · hold-down 1s (valor del nodo)
+
+FASE             ESTADO     CONVERGENCIA*  HANDSHAKES  BYTES CONTROL  BYTES/NODO  ENLACES CAÍDOS  RUTAS FALTAN/FANTASMA  EVENTOS UI  NODO MÁS CARGADO
+Arranque         convergió  20ms           1003        2.0 MB         20.8 KB     0               0 / 0                  692         n000 (1.9 MB)
+Salida de n000   convergió  0s             38          85.9 KB        880 B       0               0 / 0                  236         n000 (85.9 KB)
+Entrada de n100  convergió  100ms          15          6.9 KB         71 B        0               0 / 0                  4           n100 (4.3 KB)
+* tiempo desde el último cambio de topología hasta el último mensaje de control.
+
+Handshake promedio: 2.1 KB · 10.1 handshakes por enlace en el arranque
+
+ENVÍOS DIRECTOS (después del arranque)
+ORIGEN → DESTINO  ÓPTIMO  TRANSMISIONES  ENTREGADO  ACK  LATENCIA
+n003 → n050       2       2              sí         sí   560µs
+n081 → n087       2       2              sí         sí   0s
+n047 → n059       2       2              sí         sí   0s
+n081 → n018       2       2              sí         sí   0s
+n025 → n040       2       2              sí         sí   0s
+n056 → n000       1       1              sí         sí   0s
+n094 → n011       2       2              sí         sí   0s
+n062 → n089       2       2              sí         sí   510µs
+n028 → n074       2       2              sí         sí   0s
+n011 → n045       2       2              sí         sí   0s
+Recorrido n003 → n050: n003>n000 n000>n050
+… y 20 envíos más
+
+Resumen: entregados 30/30 (100%) · ACK 30/30 · por camino mínimo 30/30
+Transmisiones promedio 1.93 vs óptimo 1.93 (estiramiento 1.00x) · latencia p50 0s · p95 1.09ms · máx 1.21ms
+
+(simulación completa en 5.312s)
